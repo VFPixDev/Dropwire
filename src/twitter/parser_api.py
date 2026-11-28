@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 from src.twitter.models import MediaItem, Poll, PollOption, QuotedTweet, Tweet, TweetStats
 from src.twitter.parser import parse_date, parse_number
-from src.twitter.translate import valid_translation
+from src.twitter.translate import language_code, valid_translation
 
 
 def _dig(data: dict[str, Any], *keys: str) -> Any:
@@ -161,7 +161,7 @@ def _parse_date_value(raw: dict[str, Any]) -> Optional[datetime]:
     return None
 
 
-def _parse_reference(raw: Any) -> Optional[QuotedTweet]:
+def _parse_reference(raw: Any, language: str | None) -> Optional[QuotedTweet]:
     if not isinstance(raw, dict):
         return None
     author = raw.get("author") if isinstance(raw.get("author"), dict) else {}
@@ -180,7 +180,7 @@ def _parse_reference(raw: Any) -> Optional[QuotedTweet]:
             username = parts[3]
     text = _first_text(raw.get("text"), raw.get("full_text"), raw.get("description"))
     media = _parse_media(raw.get("media"))
-    translated_text, source_language = _parse_translation(raw)
+    translated_text, source_language = _parse_translation(raw, language)
     if not username or not (text or media or tweet_id):
         return None
     return QuotedTweet(
@@ -193,22 +193,27 @@ def _parse_reference(raw: Any) -> Optional[QuotedTweet]:
         tweet_id=tweet_id,
         translated_text=translated_text,
         source_language=source_language,
+        language=_first_text(raw.get("lang")) or None,
     )
 
 
-def _parse_translation(raw: dict[str, Any]) -> tuple[str | None, str | None]:
+def _parse_translation(raw: dict[str, Any], language: str | None) -> tuple[str | None, str | None]:
     translation = raw.get("translation")
     if not isinstance(translation, dict):
         return None, None
     if translation.get("error") or translation.get("success") is False:
         return None, None
-    translated_text = valid_translation(_first_text(translation.get("text")))
+    target = language_code(_first_text(translation.get("target_lang")))
+    if language and target and target != language_code(language):
+        return None, None
+    translated_text = valid_translation(_first_text(translation.get("text"), translation.get("translated_text")))
     if translated_text is None:
         return None, None
     source_language = (
         _first_text(
             translation.get("source_lang_en"),
             translation.get("source_lang"),
+            raw.get("lang"),
         )
         or None
     )
@@ -258,7 +263,7 @@ def _parse_poll(raw: Any) -> Poll | None:
     )
 
 
-def parse_tweet_api(data: dict[str, Any], original_url: str) -> Optional[Tweet]:
+def parse_tweet_api(data: dict[str, Any], original_url: str, *, language: str | None = None) -> Optional[Tweet]:
     """Парсит FxTwitter/FixTweet JSON API, если структура ответа распознана.
 
     API разных фронтендов менялся, поэтому парсер намеренно берёт несколько
@@ -290,13 +295,13 @@ def parse_tweet_api(data: dict[str, Any], original_url: str) -> Optional[Tweet]:
     text = _first_text(tweet_data.get("text"), tweet_data.get("full_text"), tweet_data.get("description"))
 
     media = _parse_media(tweet_data.get("media"))
-    quoted_tweet = _parse_reference(tweet_data.get("quote") or tweet_data.get("quoted_tweet"))
+    quoted_tweet = _parse_reference(tweet_data.get("quote") or tweet_data.get("quoted_tweet"), language)
 
-    parent_tweet = _parse_reference(tweet_data.get("parent_tweet"))
+    parent_tweet = _parse_reference(tweet_data.get("parent_tweet"), language)
     poll = _parse_poll(tweet_data.get("poll"))
     replying_to = tweet_data.get("replying_to")
     if parent_tweet is None and isinstance(replying_to, dict):
-        parent_tweet = _parse_reference(replying_to)
+        parent_tweet = _parse_reference(replying_to, language)
 
     if isinstance(data.get("thread"), list) and isinstance(replying_to, dict):
         parent_id = _first_text(
@@ -311,7 +316,7 @@ def parse_tweet_api(data: dict[str, Any], original_url: str) -> Optional[Tweet]:
                     parsed
                     for raw in data["thread"]
                     if isinstance(raw, dict) and _first_text(raw.get("id")) == parent_id
-                    if (parsed := _parse_reference(raw)) is not None
+                    if (parsed := _parse_reference(raw, language)) is not None
                 ),
                 None,
             )
@@ -344,7 +349,7 @@ def parse_tweet_api(data: dict[str, Any], original_url: str) -> Optional[Tweet]:
         ),
     )
 
-    translated_text, source_language = _parse_translation(tweet_data)
+    translated_text, source_language = _parse_translation(tweet_data, language)
 
     return Tweet(
         display_name=display_name,
@@ -359,4 +364,5 @@ def parse_tweet_api(data: dict[str, Any], original_url: str) -> Optional[Tweet]:
         poll=poll,
         translated_text=translated_text,
         source_language=source_language,
+        language=_first_text(tweet_data.get("lang")) or None,
     )

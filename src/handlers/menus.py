@@ -259,7 +259,7 @@ def get_translate_scope_text(is_group: bool) -> str:
         return """<b>🌐 Перевод</b>
 
 Выберите, куда применить перевод:
-• Себе — только для ваших ссылок/ЛС
+• Себе — для ЛС, inline и групп без своей настройки перевода
 • Группе — для всех ссылок в этой группе"""
     return "<b>🌐 Перевод</b>\n\nВ ЛС перевод настраивается для вас. Группы выбираются в разделе настроек групп."
 
@@ -272,10 +272,12 @@ def get_translate_scope_keyboard(is_group: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def get_translate_language_text(scope_title: str, current_lang: str | None = None) -> str:
-    current = (
-        SUPPORTED_LANGUAGES.get(current_lang, current_lang) if current_lang and current_lang != "off" else "выключен"
-    )
+def get_translate_language_text(scope_title: str, current_lang: str | None = None, *, scope: str = "dm") -> str:
+    current = "выключен" if scope == "global" else "наследуется"
+    if current_lang == "off":
+        current = "выключен"
+    elif current_lang:
+        current = SUPPORTED_LANGUAGES.get(current_lang, current_lang)
     return f"<b>🌐 Перевод: {escape(scope_title)}</b>\n\nТекущий режим: {escape(current)}\n\nВыберите язык:"
 
 
@@ -286,10 +288,11 @@ def get_translate_language_keyboard(
     back_callback: str | None = None,
 ) -> InlineKeyboardMarkup:
     priority_langs = ["ru", "en", "uk", "es", "de", "fr"]
+    languages = priority_langs + [code for code in SUPPORTED_LANGUAGES if code not in priority_langs]
     rows = []
-    for i in range(0, len(priority_langs), 2):
+    for i in range(0, len(languages), 2):
         row = []
-        for code in priority_langs[i : i + 2]:
+        for code in languages[i : i + 2]:
             flag = LANGUAGE_FLAGS.get(code, "")
             prefix = "✅ " if code == current_lang else ""
             row.append(
@@ -299,7 +302,13 @@ def get_translate_language_keyboard(
                 )
             )
         rows.append(row)
-    rows.append([InlineKeyboardButton("❌ Выключить", callback_data=f"{CB_TRANSLATE_SET}{scope}:{owner_id}:off")])
+    off_prefix = "✅ " if current_lang == "off" else "❌ "
+    rows.append([InlineKeyboardButton(f"{off_prefix}Выключить", callback_data=f"{CB_TRANSLATE_SET}{scope}:{owner_id}:off")])
+    if scope != "global":
+        prefix = "✅ " if current_lang is None else ""
+        rows.append(
+            [InlineKeyboardButton(f"{prefix}Наследовать", callback_data=f"{CB_TRANSLATE_SET}{scope}:{owner_id}:inherit")]
+        )
     rows.append([InlineKeyboardButton("⬅️ Назад", callback_data=back_callback or _scope_callback(scope, owner_id))])
     return InlineKeyboardMarkup(rows)
 

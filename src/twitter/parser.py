@@ -233,7 +233,7 @@ def extract_source_language_from_header(line: str) -> Optional[str]:
             return match.group(1).strip(" .:;,-")
 
     lowered = cleaned.lower()
-    if not has_icon and not any(hint in lowered for hint in TRANSLATION_HINT_WORDS):
+    if not any(hint in lowered for hint in TRANSLATION_HINT_WORDS):
         return None
 
     for separator in SOURCE_LANGUAGE_SEPARATORS:
@@ -263,8 +263,7 @@ def strip_leading_translation_header(text: str) -> tuple[str, Optional[str]]:
 
     header_line = lines[first_non_empty].strip()
     source_language = extract_source_language_from_header(header_line)
-    is_translation_header = header_line.startswith("📑") or source_language is not None
-    if not is_translation_header:
+    if source_language is None:
         return normalized, None
 
     content_lines = lines[first_non_empty + 1 :]
@@ -299,6 +298,8 @@ def parse_tweet_html(html: str, original_url: str) -> Optional[Tweet]:
 
     # Извлекаем базовые данные из Open Graph
     author_title = extract_og_meta(soup, "og:title") or ""
+    if author_title.casefold() in {"fxtwitter", "fixupx", "vxtwitter"} and not extract_og_meta(soup, "og:url"):
+        return None
     logger.debug(f"og:title: {author_title}")
 
     # Парсим имя и username АВТОРА РЕТВИТА (из og:title)

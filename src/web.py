@@ -33,6 +33,7 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/download/{token}")
+@app.head("/download/{token}")
 async def download(token: str):
     secret = config.DOWNLOAD_TOKEN_SECRET or config.BOT_TOKEN
     try:

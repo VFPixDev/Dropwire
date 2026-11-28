@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from html import escape
 import logging
@@ -39,7 +39,9 @@ from src.services.settings import EffectiveSettings, get_effective_settings, get
 from src.twitter.loader import fetch_complete_tweet
 from src.twitter.normalize import extract_tweet_id, extract_username, normalize_url
 from src.twitter.models import Tweet
+from src.twitter.translation_fallback import translation_needed
 from src.utils.sender_quote import format_sender_quote
+from src.utils.text_format import translated_or_original_text
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ class BuiltInlineResult:
     primary: InlineQueryResult
     fallback: InlineQueryResultArticle
     cache_urls: tuple[str, ...] = ()
+    cache_time: int = INLINE_CACHE_SECONDS
 
 
 async def handle_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -117,7 +120,7 @@ async def handle_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     try:
-        await _answer_inline(query, [built.primary])
+        await _answer_inline(query, [built.primary], cache_time=built.cache_time)
     except BadRequest as exc:
         if built.primary is built.fallback:
             raise
@@ -147,10 +150,15 @@ async def _build_inline_result(
         sender_quote = (
             format_sender_quote(user, comment, settings.sender_quote_mode) if settings.include_sender_quote else ""
         )
-        text = tweet.text
+        texts = [
+            translated_or_original_text(item)
+            for item in (tweet, tweet.quoted_tweet, tweet.parent_tweet)
+            if item is not None
+        ]
+        text = "\n\n".join(filter(None, texts))
         preview_url = _tweet_preview_url(tweet)
         title = f"{tweet.display_name} (@{tweet.username})"
-        description = _plain_description(tweet.text)
+        description = _plain_description(text)
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Открыть оригинал", url=tweet.url)]])
         rich_result = await _build_rich_twitter_result(
             update,
@@ -167,7 +175,7 @@ async def _build_inline_result(
             hashtags=hashtags,
         )
         if rich_result is not None:
-            return rich_result
+            return replace(rich_result, cache_time=1) if _translation_incomplete(tweet, language) else rich_result
 
         return _build_status_result(link, title, "Публикация доступна по кнопке оригинала.")
 
@@ -265,7 +273,11 @@ async def _load_and_cache_tweet(
             logger.warning("Background inline tweet fetch failed tweet_id=%s", tweet_id, exc_info=True)
             tweet = None
 
-        ttl = INLINE_TWEET_CACHE_SECONDS if tweet is not None else INLINE_TWEET_FAILURE_CACHE_SECONDS
+        ttl = (
+            INLINE_TWEET_FAILURE_CACHE_SECONDS
+            if tweet is None or _translation_incomplete(tweet, language)
+            else INLINE_TWEET_CACHE_SECONDS
+        )
         _tweet_cache[key] = (time.monotonic() + ttl, tweet)
         _tweet_cache.move_to_end(key)
         while len(_tweet_cache) > INLINE_TWEET_CACHE_SIZE:
@@ -275,6 +287,13 @@ async def _load_and_cache_tweet(
         current = asyncio.current_task()
         if _tweet_fetch_tasks.get(key) is current:
             _tweet_fetch_tasks.pop(key, None)
+
+
+def _translation_incomplete(tweet: Tweet, language: str | None) -> bool:
+    return bool(language) and any(
+        item is not None and translation_needed(item, language)
+        for item in (tweet, tweet.quoted_tweet, tweet.parent_tweet)
+    )
 
 
 async def shutdown_inline_tasks() -> None:

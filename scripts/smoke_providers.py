@@ -6,9 +6,7 @@ import httpx
 from src.providers.soundcloud import fetch_soundcloud_card
 from src.providers.spotify import fetch_spotify_card
 from src.providers.youtube import fetch_youtube_card
-from src.twitter.fetcher import fetch_tweet_data, fetch_tweet_html
-from src.twitter.parser import parse_tweet_html
-from src.twitter.parser_api import parse_tweet_api
+from src.twitter.loader import fetch_complete_tweet
 
 TWITTER_URL = "https://x.com/Magicpika1/status/2077299922492395991"
 YOUTUBE_URL = "https://youtu.be/dQw4w9WgXcQ"
@@ -52,15 +50,16 @@ async def _check_card(name: str, fetcher, url: str) -> bool:
 
 
 async def _check_twitter() -> bool:
-    tweet_id = "2077299922492395991"
-    username = "Magicpika1"
-    data = await fetch_tweet_data(tweet_id, username)
-    tweet = parse_tweet_api(data, TWITTER_URL) if data else None
-    if tweet is None:
-        html = await fetch_tweet_html(tweet_id, username)
-        tweet = parse_tweet_html(html, TWITTER_URL) if html else None
+    tweet = await fetch_complete_tweet(TWITTER_URL, "2077299922492395991", "Magicpika1", None)
     ok = tweet is not None and bool(tweet.text and tweet.username)
     print(f"twitter: {'ok' if ok else 'failed'}")
+    return ok
+
+
+async def _check_twitter_translation() -> bool:
+    tweet = await fetch_complete_tweet("https://x.com/jack/status/20", "20", "jack", "ru")
+    ok = tweet is not None and bool(tweet.translated_text and tweet.translated_text != tweet.text)
+    print(f"twitter translation (en -> ru): {'ok' if ok else 'failed'}")
     return ok
 
 
@@ -68,6 +67,7 @@ async def main() -> int:
     checks = await asyncio.gather(
         _check_telegram(),
         _check_twitter(),
+        _check_twitter_translation(),
         _check_card("youtube", fetch_youtube_card, YOUTUBE_URL),
         _check_card("spotify", fetch_spotify_card, SPOTIFY_URL),
         _check_card("soundcloud", fetch_soundcloud_card, SOUNDCLOUD_URL),

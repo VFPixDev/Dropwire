@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlparse
@@ -42,13 +43,17 @@ def detect_source(url: str) -> SourceName | None:
     return None
 
 
-def find_supported_links(text: str) -> list[LinkMatch]:
+def find_supported_links(text: str, *, text_links: Iterable[tuple[int, str]] = ()) -> list[LinkMatch]:
     matches: list[LinkMatch] = []
     for match in URL_RE.finditer(text or ""):
         url = match.group(0).rstrip('.,;:!?)"]}')
         source = detect_source(url)
         if source:
             matches.append(LinkMatch(source=source, url=url, start=match.start()))
+
+    for start, url in text_links:
+        if source := detect_source(url):
+            matches.append(LinkMatch(source=source, url=url, start=start))
 
     # Keep compatibility with stricter Twitter extraction for unusual punctuation.
     found_urls = {item.url for item in matches}

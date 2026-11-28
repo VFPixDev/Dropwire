@@ -29,13 +29,13 @@ Settings are deliberately separated by scope:
 - Global settings are available only to users listed in `BOT_ADMIN_IDS`.
 - Group settings are edited in DM by the user who added the bot or a current Telegram group administrator.
 - Private chats and inline results use fixed compact defaults: caption above media, no hashtags, sender quote or reply.
-- Inside a group, users can configure their own translation; group translation requires group admin rights.
+- Translation uses the group setting first, then the sender's setting, then the global default. **Inherit** clears an override. **Off** disables translation in that scope. Group translation requires group admin rights.
 - With **Reply to message** enabled, a link posted as a reply in a group produces a card replying to the same person/message. Enable **Remove original** to remove the sender's text link after successful processing; user attachments with caption links are retained. Forum topic placement is preserved.
 - Group profiles can be reset to inherited global values.
 
 ## Quick Start
 
-The release image is published as `ghcr.io/vfpixdev/dropwire`. For a private package, authenticate once with a GitHub token that has `read:packages`, then start the pinned release:
+The release image is published as `ghcr.io/vfpixdev/dropwire`. For a private package, authenticate once with a GitHub token that has `read:packages`, then start the latest release:
 
 ```bash
 docker login ghcr.io
@@ -44,6 +44,8 @@ cp .env.example .env
 DROPWIRE_IMAGE=ghcr.io/vfpixdev/dropwire:latest docker compose up -d
 docker compose ps
 ```
+
+Use a version tag such as `:1.4.1` to pin a deployment. Pushing a `vMAJOR.MINOR.PATCH` tag runs CI, publishes the Linux amd64 and arm64 image to GHCR, and creates the GitHub Release with the tag annotation as its notes.
 
 To build from the checked-out source instead:
 
@@ -63,7 +65,7 @@ Rich inline messages can use only media already uploaded to Telegram. In the own
 
 For uncached Twitter media and YouTube thumbnails, Dropwire briefly uploads the file to this channel, stores only the reusable Telegram `file_id` and technical dimensions in SQLite, and immediately deletes the staging message. If Twitter media is unavailable, inline mode keeps the Rich Message layout, available attachments and the original-link button, with a notice about missing media. Ordinary Twitter cards also retain this layout when media fails; the legacy album and separate pointing-finger message have been removed.
 
-Translation service notices (including DeepL's outdated-app response) are rejected. If translation fails, Dropwire keeps the original post without a false translation attribution. Explicitly disabling translation stops inheritance from broader settings.
+When translation is enabled, Dropwire tries FxTwitter first. If the translation is missing or invalid, MyMemory can translate the public X text in the post, quote, or reply. The fallback has a shared service quota. Set `TWITTER_TRANSLATION_FALLBACK=0` to use FxTwitter alone. If no translation is available, the card displays the original text without a translation label for that text.
 
 The web service is exposed on `http://localhost:8080` by default. YouTube browser links stay disabled until `WEB_BASE_URL` is a public HTTPS address that reaches this service.
 

@@ -96,6 +96,7 @@ def test_localization_exception_does_not_discard_original(monkeypatch):
         return {"tweet": {"author": {"screen_name": "author"}, "text": "Original post"}}
 
     monkeypatch.setattr("src.twitter.loader.fetch_tweet_data", fetch_data)
+    monkeypatch.setattr("src.twitter.translation_fallback.config.TWITTER_TRANSLATION_FALLBACK", False)
     result = asyncio.run(fetch_complete_tweet(URL, "123", "author", "ru"))
     assert result.text == "Original post"
     assert result.translated_text is None
@@ -338,6 +339,27 @@ def test_caption_link_is_processed_and_mention_is_case_insensitive(monkeypatch):
     asyncio.run(messages.handle_message(update, context))
     process.assert_awaited_once()
     assert process.call_args.args[4] == ""
+
+
+@pytest.mark.parametrize("field", ["text", "caption"])
+def test_telegram_text_link_is_processed_with_utf16_offset(monkeypatch, field):
+    monkeypatch.setattr(messages, "get_effective_settings", AsyncMock(return_value=PRIVATE_SETTINGS))
+    process = AsyncMock(return_value=True)
+    monkeypatch.setattr(messages, "process_tweet_url", process)
+    monkeypatch.setattr(messages.rate_limiter, "wait_until_allowed", AsyncMock(return_value=True))
+    bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)), delete_message=AsyncMock()
+    )
+    update, context = fixtures(bot)
+    prefix = "@DROPWIRE_BOT 🐱 Смотри "
+    entity = SimpleNamespace(type="text_link", url=URL, offset=len(prefix.encode("utf-16-le")) // 2)
+    update.message.text = None
+    setattr(update.message, field, prefix + "сюда")
+    setattr(update.message, "entities" if field == "text" else "caption_entities", [entity])
+
+    asyncio.run(messages.handle_message(update, context))
+
+    process.assert_awaited_once_with(update, context, URL, 88, "🐱 Смотри", PRIVATE_SETTINGS)
 
 
 @pytest.mark.parametrize("attachment", ["photo", "video", "document", "animation", "audio"])

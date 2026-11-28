@@ -1,4 +1,6 @@
-from src.handlers.menus import get_help_text, get_settings_hub_keyboard, get_settings_hub_text
+from src.handlers.menus import CB_TRANSLATE_SET, get_help_text, get_settings_hub_keyboard, get_settings_hub_text
+from src.handlers.menus import get_translate_language_keyboard
+from src.twitter.translate import SUPPORTED_LANGUAGES
 
 
 def _callbacks(keyboard) -> list[str | None]:
@@ -28,3 +30,11 @@ def test_admin_keeps_global_settings_without_private_profile():
 
 def test_help_no_longer_advertises_status_command():
     assert "\n/status —" not in get_help_text()
+
+
+def test_translation_menu_offers_every_language_and_inheritance():
+    dm = _callbacks(get_translate_language_keyboard("dm", 42))
+    assert {f"{CB_TRANSLATE_SET}dm:42:{code}" for code in SUPPORTED_LANGUAGES} <= set(dm)
+    assert f"{CB_TRANSLATE_SET}dm:42:off" in dm
+    assert f"{CB_TRANSLATE_SET}dm:42:inherit" in dm
+    assert f"{CB_TRANSLATE_SET}global:0:inherit" not in _callbacks(get_translate_language_keyboard("global", 0))

@@ -3,6 +3,13 @@
 from html import unescape
 import re
 
+from src.twitter.models import QuotedTweet, Tweet
+
+
+def language_code(value: str | None) -> str | None:
+    match = re.fullmatch(r"([a-z]{2})(?:[-_][a-z0-9]+)*", (value or "").lower())
+    return match[1] if match else None
+
 
 def valid_translation(text: str | None) -> str | None:
     """Reject service notices returned as successful translations by FxTwitter."""
@@ -40,6 +47,16 @@ def valid_translation(text: str | None) -> str | None:
     ):
         return None
     return text.strip()
+
+
+def copy_translation(item: Tweet | QuotedTweet, localized: Tweet | QuotedTweet) -> None:
+    """Copy translation metadata while retaining the original post and its media."""
+    translated = valid_translation(localized.translated_text)
+    if translated and translated != item.text.strip():
+        item.translated_text = translated
+        item.source_language = localized.source_language
+    if not item.language:
+        item.language = localized.language
 
 
 # Поддерживаемые языки

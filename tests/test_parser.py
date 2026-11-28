@@ -1,6 +1,20 @@
 from src.twitter.parser import parse_tweet_html
 
 
+def test_fx_not_found_html_cannot_become_post_text():
+    html = '''<meta property="og:title" content="FxTwitter">
+              <meta property="og:description" content="Sorry, that post doesn't exist :(">'''
+    assert parse_tweet_html(html, "https://x.com/jack/status/19") is None
+
+
+def test_document_emoji_is_preserved_in_post_text():
+    html = '''<meta property="og:title" content="Author (@author)">
+              <meta property="og:description" content="📑 Notes from today<br>Actual post">'''
+    tweet = parse_tweet_html(html, "https://x.com/author/status/123")
+    assert tweet.text == "📑 Notes from today\nActual post"
+    assert tweet.translated_text is None
+
+
 def test_parse_tweet_html_strips_translation_header_from_text_and_extracts_language():
     html = """
     <html>

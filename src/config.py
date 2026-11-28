@@ -111,6 +111,7 @@ class Config:
     COMPRESS_MEDIA: bool = True
     MAX_MEDIA_MB: int = 20
     FX_BASE_URL: str = "https://fxtwitter.com"
+    TWITTER_TRANSLATION_FALLBACK: bool = True
     LOG_LEVEL: str = "INFO"
     RATE_LIMIT_SECONDS: int = 5
     RATE_LIMIT_CHAT_SECONDS: int = 3
@@ -172,6 +173,7 @@ class Config:
             COMPRESS_MEDIA=_parse_bool("COMPRESS_MEDIA", "1"),
             MAX_MEDIA_MB=_parse_int("MAX_MEDIA_MB", 20, min_value=1),
             FX_BASE_URL=_parse_fx_base_url(),
+            TWITTER_TRANSLATION_FALLBACK=_parse_bool("TWITTER_TRANSLATION_FALLBACK", "1"),
             LOG_LEVEL=os.getenv("LOG_LEVEL", "INFO").upper(),
             RATE_LIMIT_SECONDS=_parse_int("RATE_LIMIT_SECONDS", 5, min_value=0),
             RATE_LIMIT_CHAT_SECONDS=_parse_int("RATE_LIMIT_CHAT_SECONDS", 3, min_value=0),

@@ -614,7 +614,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Ищем поддерживаемые ссылки
     message_text = update.message.text or getattr(update.message, "caption", None) or ""
-    links = find_supported_links(message_text)
+    entities = (
+        getattr(update.message, "entities", None)
+        if update.message.text
+        else getattr(update.message, "caption_entities", None)
+    )
+    # The Bot API counts UTF-16 units, including two units for most emoji.
+    utf16_text = message_text.encode("utf-16-le")
+    text_links = (
+        (len(utf16_text[: 2 * entity.offset].decode("utf-16-le", errors="ignore")), entity.url)
+        for entity in entities or ()
+        if entity.type == "text_link" and entity.url
+    )
+    links = find_supported_links(message_text, text_links=text_links)
 
     if not links:
         return

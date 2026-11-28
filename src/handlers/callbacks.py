@@ -752,7 +752,7 @@ async def show_translate_language(
     title = await _scope_title(database, scope, owner_id)
 
     await query.edit_message_text(
-        text=get_translate_language_text(title, current_lang),
+        text=get_translate_language_text(title, current_lang, scope=scope),
         parse_mode=ParseMode.HTML,
         reply_markup=get_translate_language_keyboard(
             scope,
@@ -797,6 +797,8 @@ async def handle_translate_set(
 
     if language == "off":
         await query.answer("Перевод выключен")
+    elif language == "inherit":
+        await query.answer("Используются унаследованные настройки")
     else:
         await query.answer(f"Установлено: {SUPPORTED_LANGUAGES[language]}")
     await show_translate_language(query, context, scope, owner_id)

@@ -52,7 +52,7 @@ The same static, test, audit and container-build checks run in GitHub Actions on
 
 ## Expected Limitations
 
-- Twitter currently uses FxTwitter and automatically falls back from its JSON endpoint to HTML when necessary.
+- Twitter fetches posts through FxTwitter's JSON endpoint with an HTML fallback. When FxTwitter has no usable translation, the MyMemory fallback is subject to its service quota, request time budget, and text length limit.
 - Uncached inline Twitter media and YouTube thumbnails require a private technical cache channel. Staging messages are deleted immediately after Telegram returns reusable file identifiers; Twitter keeps a Rich Message with available media and an original-link button when an attachment cannot be prepared.
 - Spotify author and duration require optional Spotify API credentials; basic cards do not.
 - SoundCloud oEmbed does not always provide duration.

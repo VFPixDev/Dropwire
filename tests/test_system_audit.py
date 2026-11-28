@@ -448,6 +448,10 @@ def test_web_download_supports_ranges_and_rejects_invalid_tokens(tmp_path, monke
             assert response.content == b"2345"
             assert response.headers["content-range"] == "bytes 2-5/10"
             assert response.headers["cache-control"] == "private, no-store"
+            metadata = await client.head(f"/download/{token}")
+            assert metadata.status_code == 200
+            assert metadata.headers["content-length"] == "10"
+            assert metadata.content == b""
             invalid = await client.get("/download/invalid")
             assert invalid.status_code == 400
             expired = generate_download_token("video.mp4", "audit-secret", -1)

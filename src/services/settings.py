@@ -119,6 +119,9 @@ async def get_translation_language(database: Database | None, update: Update) ->
 
 async def set_translation_language(database: Database, scope: str, owner_id: int, language: str) -> None:
     _validate_scope_owner(scope, owner_id)
+    if language == "inherit" and scope != "global":
+        await database.reset_translation_language(scope, owner_id)
+        return
     if language != "off" and language not in SUPPORTED_LANGUAGES:
         raise ValueError(f"Unsupported language: {language}")
     await database.set_translation_language(scope, owner_id, language)

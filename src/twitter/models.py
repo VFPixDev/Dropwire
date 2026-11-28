@@ -48,6 +48,7 @@ class QuotedTweet:
     tweet_id: Optional[str] = None
     translated_text: Optional[str] = None
     source_language: Optional[str] = None
+    language: Optional[str] = None
 
 
 @dataclass
@@ -64,3 +65,4 @@ class Tweet:
     poll: Optional[Poll] = None
     translated_text: Optional[str] = None
     source_language: Optional[str] = None
+    language: Optional[str] = None

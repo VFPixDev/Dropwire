@@ -69,6 +69,11 @@ def test_translation_prefers_group_then_user_scope(tmp_path):
 
             assert await get_translation_language(database, group_update) == "ru"
             assert await get_translation_language(database, dm_update) == "en"
+            await set_translation_language(database, "group", -100, "inherit")
+            assert await get_translation_language(database, group_update) == "en"
+            await set_translation_language(database, "global", GLOBAL_OWNER_ID, "uk")
+            await set_translation_language(database, "dm", 42, "inherit")
+            assert await get_translation_language(database, group_update) == "uk"
         finally:
             await database.close()
 

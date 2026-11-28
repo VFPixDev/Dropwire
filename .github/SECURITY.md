@@ -28,7 +28,7 @@
 - HTML escaping for user, channel and group supplied text.
 - No automatic retry after ambiguous Telegram upload timeouts.
 - Trusted-host validation before Twitter media is uploaded in an ordinary Rich Message.
-- Inline media reuses only Telegram identifiers learned from delivered cards; uncached inline requests use a compact fallback and never create staging messages.
+- Inline media reuses cached Telegram file identifiers. With a private cache channel configured, the bot deletes staging messages immediately after upload and retries deletion on transient Telegram errors.
 - Group card deletion authorized against the original requester, bot owners or live group administrators.
 - Delivery records expire after Telegram's 48-hour deletion window.
 - Python dependency and production-container vulnerability audits in the documented test flow.

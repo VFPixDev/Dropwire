@@ -1,4 +1,4 @@
-FROM python:3.14-alpine@sha256:c6ead215bfd31f1e433d968853b7a769989117115b728874824e6c0a27cb96fc AS system
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS system
 
 ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 
@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#" /etc/apk/repositories && \
     apk upgrade --no-cache && \
-    apk add --no-cache ffmpeg
+    apk add --no-cache deno ffmpeg
 
 FROM system AS runtime
 

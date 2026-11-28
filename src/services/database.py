@@ -384,6 +384,13 @@ class Database:
         )
         await self.conn.commit()
 
+    async def reset_translation_language(self, scope: str, owner_id: int) -> None:
+        await self.conn.execute(
+            "DELETE FROM translation_settings WHERE scope = ? AND owner_id = ?",
+            (scope, owner_id),
+        )
+        await self.conn.commit()
+
     async def get_translation_language(self, scope: str, owner_id: int) -> str | None:
         cursor = await self.conn.execute(
             "SELECT language FROM translation_settings WHERE scope = ? AND owner_id = ?",
