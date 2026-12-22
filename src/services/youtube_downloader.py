@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import re
 import shutil
 
 # ffmpeg and ffprobe use resolved binaries and argument lists without a shell.
@@ -20,6 +22,10 @@ from src.config import config
 from src.providers.youtube_urls import VIDEO_ID_RE
 
 logger = logging.getLogger(__name__)
+
+# Match only names created by download(), even if DOWNLOAD_DIR is shared.
+_JOB_DIR = re.compile(r"job_[A-Za-z0-9_-]{11}_[0-9a-f]{8}")
+_STORED_FILE = re.compile(r"[A-Za-z0-9_-]{11}_[0-9a-f]{10}\.(?:mp4|m4a)")
 
 
 @dataclass
@@ -78,7 +84,7 @@ class YtDlpDownloader:
         if quality not in {"360", "480", "720", "1080", "audio"}:
             raise ValueError("Некорректное качество загрузки")
         temp_dir = self.base_download_dir / f"job_{video_id}_{uuid4().hex[:8]}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir.mkdir(parents=True, exist_ok=False)
         self._active_paths.add(temp_dir.resolve())
         video_url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -122,6 +128,8 @@ class YtDlpDownloader:
             await asyncio.gather(*(asyncio.wrap_future(future) for future in progress_futures))
 
             stored_file = self.base_download_dir / f"{video_id}_{uuid4().hex[:10]}{final_file.suffix}"
+            # yt-dlp can preserve the original upload date on audio files.
+            os.utime(final_file)
             shutil.move(str(final_file), str(stored_file))
             await self.cleanup([temp_dir])
 
@@ -346,13 +354,12 @@ class YtDlpDownloader:
         excludes = {path.resolve() for path in (exclude_paths or set())} | self._active_paths
         for file in self.base_download_dir.iterdir():
             try:
-                resolved = file.resolve()
-                if resolved in excludes:
+                if file.is_symlink() or file.resolve() in excludes:
                     continue
-                if file.is_file() and file.stat().st_mtime < cutoff:
+                if _STORED_FILE.fullmatch(file.name) and file.is_file() and file.stat().st_mtime < cutoff:
                     file.unlink(missing_ok=True)
-                elif file.is_dir() and file.stat().st_mtime < cutoff:
-                    shutil.rmtree(file, ignore_errors=True)
+                elif _JOB_DIR.fullmatch(file.name) and file.is_dir() and file.stat().st_mtime < cutoff:
+                    shutil.rmtree(file)
             except Exception:
                 logger.exception("Не удалось удалить устаревший файл: %s", file)
 

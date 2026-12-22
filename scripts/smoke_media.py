@@ -1,20 +1,47 @@
 """Exercise real FFmpeg conversion without external services or Telegram sends."""
 
 import asyncio
-from pathlib import Path
 import shutil
+import struct
 import subprocess
+import zlib
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.media.compress import probe_video
+from src.media.compress import compress_image, probe_video
 from src.media.prepare import prepare_upload
 from src.services.youtube_downloader import YtDlpDownloader
+
+
+def check_photo(ffmpeg: str) -> None:
+    # A transparent PNG with a blue square, stored uncompressed to exercise the size limit.
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 128, 64, 8, 6, 0, 0, 0)
+    row = b"\0" + b"\xff\0\0\0" * 64 + b"\0\0\xff\xff" * 64
+    png = (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(row * 64, 0)) + chunk(b"IEND", b"")
+    )
+    jpeg = compress_image(png, max_bytes=4096)
+    assert jpeg and jpeg.startswith(b"\xff\xd8") and len(jpeg) <= 4096
+    pixels = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+        input=jpeg,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    ).stdout
+    assert len(pixels) == 128 * 64 * 3 and min(pixels[:3]) > 240
+    assert pixels[-1] > 240 and max(pixels[-3:-1]) < 15
+    print("photo compression and alpha compositing: ok")
 
 
 async def main() -> None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError("FFmpeg is required")
+    check_photo(ffmpeg)
     with TemporaryDirectory(prefix="dropwire_media_smoke_") as directory:
         root = Path(directory)
         source = root / "source.mp4"
