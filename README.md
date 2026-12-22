@@ -81,14 +81,19 @@ The included [Nginx config](deploy/nginx/dropwire.conf) is intended for Nginx ru
 
 Keep `WEB_BIND_ADDRESS=127.0.0.1` when Nginx runs on the host. If Nginx runs in Docker instead, connect it to `dropwire-network`, remove the host port mapping, and change the upstream to `dropwire-web:8080`.
 
-For local development:
+## Local development
+
+Use Python 3.15 to match the Docker image. Install FFmpeg (including ffprobe) for media conversion and Deno for YouTube downloads. On Linux and macOS, run the following from the repository root.
 
 ```bash
-python -m venv .venv
-.venv/Scripts/python -m pip install -r requirements-dev.txt
-.venv/Scripts/python -m pytest tests -q
-.venv/Scripts/python -m ruff check src tests
+python3.15 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+ruff check .
 ```
+
+On Windows, create the environment with `py -3.15 -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell. Tests use a dummy bot token and skip the local `.env` file.
 
 ## Required Configuration
 

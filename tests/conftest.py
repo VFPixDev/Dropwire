@@ -1,5 +1,5 @@
 import os
 
-# Test suite imports modules that load src.config at import time.
-# Ensure required env var is always present in CI during collection.
-os.environ.setdefault("BOT_TOKEN", "test-bot-token")
+# src.config is loaded at import time. Keep local deployment settings out of tests.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["BOT_TOKEN"] = "test-bot-token"

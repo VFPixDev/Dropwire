@@ -2,15 +2,18 @@
 
 ## Automated
 
+Activate the [development environment](../README.md#local-development) before running these commands. The offline media smoke test uses a dummy token and runs inside the production image.
+
 ```bash
-.venv/Scripts/python -m pip install -r requirements-dev.txt
-.venv/Scripts/python -m pytest tests -q
-.venv/Scripts/python -m ruff check .
-.venv/Scripts/bandit -q -r src
-.venv/Scripts/python -m pip check
-.venv/Scripts/pip-audit -r requirements.txt
+python -m pytest -q
+ruff check .
+bandit -q -r src
+python -m pip check
+pip-audit -r requirements.txt
 docker compose config --quiet
 docker build --pull --no-cache-filter system -t dropwire:local .
+docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 \
+  -e BOT_TOKEN=123:test -v "${PWD}/scripts:/app/scripts:ro" dropwire:local python -m scripts.smoke_media
 docker scout cves dropwire:local --only-severity critical,high
 ```
 
@@ -23,7 +26,7 @@ docker run --rm --env-file .env -v dropwire_data:/app/data -v "${PWD}/scripts:/a
 docker run --rm --env-file .env -v "${PWD}/scripts:/app/scripts:ro" --tmpfs /tmp:size=512m,mode=1777 dropwire:local python -m scripts.smoke_download
 ```
 
-The same static, test, audit and container-build checks run in GitHub Actions on every push and pull request.
+GitHub Actions reads the Python version from the Dockerfile and runs the automated checks on pull requests, pushes to `main` and release tags. CI scans the image with Trivy. Live provider checks are manual.
 
 ## Telegram Acceptance
 

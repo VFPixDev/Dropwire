@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-from src.media.compress import VideoMetadata, _needs_compatibility_transcode, probe_video
+from src.media.compress import VideoMetadata, _needs_compatibility_transcode, compress_image, probe_video
 
 
 def test_non_square_pixels_require_compatibility_transcode():
@@ -58,3 +58,19 @@ def test_probe_video_reads_geometry_and_rotation(monkeypatch):
     assert metadata.height == 1920
     assert metadata.duration == 4
     assert metadata.rotation == 270
+
+
+def test_photo_compression_preserves_small_photos_and_respects_disabled_setting(monkeypatch):
+    monkeypatch.setattr("src.media.compress.config.COMPRESS_MEDIA", False)
+    assert compress_image(b"image", max_bytes=5) == b"image"
+    assert compress_image(b"image", max_bytes=4) is None
+
+
+def test_photo_compression_retries_oversized_output_and_rejects_empty_output(monkeypatch):
+    monkeypatch.setattr("src.media.compress.config.COMPRESS_MEDIA", True)
+    monkeypatch.setattr("src.media.compress.shutil.which", lambda name: "ffmpeg")
+    outputs = iter([b"too large", b"jpeg"])
+    monkeypatch.setattr("src.media.compress.subprocess.run", lambda *a, **kw: SimpleNamespace(stdout=next(outputs)))
+    assert compress_image(b"source", max_bytes=4) == b"jpeg"
+    monkeypatch.setattr("src.media.compress.subprocess.run", lambda *a, **kw: SimpleNamespace(stdout=b""))
+    assert compress_image(b"source", max_bytes=4) is None
