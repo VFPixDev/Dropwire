@@ -53,7 +53,7 @@ GitHub Actions reads the Python version from the Dockerfile and runs the automat
 21. Send several links with one unavailable or beyond the per-message limit; verify the original message remains. Repeat with links in a media caption and an uppercase bot mention.
 22. Enable replies and source-message removal in a group. Reply to another person's message with a supported link; verify the card replies to that person's message, stays in the same topic, and only the sender's text link is removed. Repeat for Twitter, YouTube, Spotify and SoundCloud, and verify a user attachment with a caption link is retained. A plain topic message must not accidentally reply to the topic-creation service message.
 
-23. Try a public TikTok, Instagram Reel and YouTube Short. Check video or cover fallback, author, source link and Shorts playback URL. Test short links and a duplicate full link.
+23. Send a public TikTok, Instagram Reel and YouTube Short. Check that the article plays the MP4 directly with the original sound and keeps its aspect ratio. Compare speech and music for a TikTok with a separate soundtrack. Repeat with a cached result and a short link. For a restricted Reel, check the guest-access notice and original link. For ordinary YouTube watch URLs, verify the thumbnail remains.
 24. Try Spotify and SoundCloud with and without cached artwork. Verify that inline results and ordinary cards stay Rich Messages, including after an image rejection.
 25. Exit cache binding using Cancel, then send a link. Verify the bot processes it normally. A public staging channel should be rejected.
 

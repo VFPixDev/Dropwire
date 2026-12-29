@@ -22,6 +22,7 @@ class VideoMetadata:
     pixel_format: str | None = None
     sample_aspect_ratio: str | None = None
     rotation: int = 0
+    audio_bitrate: int | None = None
 
 
 def probe_video(input_path: str) -> VideoMetadata | None:
@@ -33,6 +34,8 @@ def probe_video(input_path: str) -> VideoMetadata | None:
         ffprobe,
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-show_streams",
         "-show_format",
         "-of",
@@ -83,6 +86,7 @@ def probe_video(input_path: str) -> VideoMetadata | None:
         pixel_format=_text_or_none(video.get("pix_fmt")),
         sample_aspect_ratio=_text_or_none(video.get("sample_aspect_ratio")),
         rotation=rotation,
+        audio_bitrate=_positive_int(audio.get("bit_rate")) if isinstance(audio, dict) else None,
     )
 
 

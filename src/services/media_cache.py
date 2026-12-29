@@ -12,7 +12,7 @@ from aiogram.types import BufferedInputFile
 
 from src.services.database import Database
 from src.providers.media_urls import trusted_media_url
-from src.providers.clips import tiktok_upload
+from src.providers.clips import clip_source, clip_upload
 from src.media.prepare import prepare_upload
 from src.config import config
 from src.services.settings import GLOBAL_OWNER_ID
@@ -62,7 +62,10 @@ async def cache_tweet_media(bot, database: Database, items: list[MediaItem]) -> 
 
 
 async def cache_card_media(bot, database: Database, source: str, kind: str, url: str, key: str) -> CachedMedia | None:
-    if not trusted_media_url(source, url):
+    if kind == "video":
+        if clip_source(url) != source or key != f"video:v2:{url}":
+            return None
+    elif kind != "photo" or not trusted_media_url(source, url):
         return None
     item = MediaItem(type=kind, url=key)
     return await _get_or_upload(bot, database, await _cache_chat_id(database), item, remote_url=url)
@@ -136,11 +139,9 @@ async def _get_or_upload_once(
                 message = await bot.send_photo(photo=media_url, **common)
                 telegram_file = message.photo[-1] if message.photo else None
             elif remote_url:
-                video = media_url
-                if trusted_media_url("tiktok", media_url):
-                    video = await tiktok_upload(item.url.removeprefix("video:"))
-                    if video is None:
-                        return None
+                video = await clip_upload(media_url)
+                if video is None:
+                    return None
                 message = await bot.send_video(video=video, supports_streaming=True, **common)
                 telegram_file = message.video
             else:

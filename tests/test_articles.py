@@ -1,4 +1,7 @@
 import asyncio
+from array import array
+from pathlib import Path
+from random import Random
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -6,9 +9,10 @@ import httpx
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import AnswerInlineQuery, SendRichMessage
-from aiogram.types import InputRichBlockPhoto, InputRichBlockVideo, InputRichMessageContent, User
+from aiogram.types import BufferedInputFile, InputRichBlockPhoto, InputRichBlockVideo, InputRichMessageContent, User
 
 from src.handlers import inline, messages
+from src.media.clip_video import _matching_delay
 from src.models.media_card import Button, MediaCard
 from src.providers import clips, youtube
 from src.providers.link_router import LinkMatch, detect_source, find_supported_links
@@ -97,11 +101,11 @@ def test_clip_metadata_and_video_delivery(monkeypatch, url, host, source):
     assert card.title == "First line" and card.text == "<Second>"
     assert card.duration_text == "0:12" and card.stats.views == 1234
     video, photo = attachments(card)
-    assert "token=" not in video.key
-    assert isinstance(build_article(card, video, "", "").blocks[0], InputRichBlockVideo)
+    assert video.url == url and video.key == "video:v2:" + url
+    assert isinstance(build_article(card, video, "", "", video="telegram-id").blocks[0], InputRichBlockVideo)
     assert isinstance(build_article(card, photo, "", "").blocks[0], InputRichBlockPhoto)
-    data["filesize"] = 100 * 1024 * 1024
-    assert asyncio.run(clips.fetch_clip_card(url)).video_url is None
+    data["duration"] = clips.config.MAX_VIDEO_DURATION_MINUTES * 60 + 1
+    assert attachments(asyncio.run(clips.fetch_clip_card(url))) == [photo]
 
 
 @pytest.mark.parametrize(
@@ -163,12 +167,13 @@ def test_shorts_without_api_key(monkeypatch):
     assert len(card.buttons) == 1 and card.buttons[0].url == SHORTS
 
 
-def test_network_timeout_never_retries_with_lighter_article():
+def test_network_timeout_never_retries_with_lighter_article(monkeypatch):
     send = AsyncMock(
         side_effect=TelegramNetworkError(SendRichMessage(chat_id=42, rich_message={"blocks": []}), "timeout")
     )
     context = SimpleNamespace(bot=SimpleNamespace(send_rich_message=send), application=SimpleNamespace(bot_data={}))
-    card = MediaCard("instagram", "reels", REEL, video_url="https://video.cdninstagram.com/file.mp4")
+    card = MediaCard("instagram", "reels", REEL)
+    monkeypatch.setattr(messages, "clip_upload", AsyncMock(return_value=BufferedInputFile(b"clip", filename="a.mp4")))
     update = SimpleNamespace(effective_chat=SimpleNamespace(id=42))
     with pytest.raises(TelegramNetworkError):
         asyncio.run(messages.send_media_card(update, context, card, None, PRIVATE_SETTINGS, None))
@@ -223,36 +228,133 @@ def test_cache_retention_only_removes_expired_media(tmp_path):
     asyncio.run(run())
 
 
-def test_tiktok_upload_is_bounded_and_only_accepts_mp4(monkeypatch):
+@pytest.mark.parametrize("url", [SHORTS, TIKTOK, REEL])
+def test_clip_download_is_bounded_and_temporary(monkeypatch, url):
     from contextlib import asynccontextmanager
 
     monkeypatch.setattr(clips.config, "MAX_MEDIA_MB", 1)
-    mp4 = b"\x00\x00\x00\x20ftyp" + b"video"
+    monkeypatch.setattr(clips.config, "COMPRESS_MEDIA", True)
+    paths = []
 
+    @asynccontextmanager
+    async def extractor(requested, *args):
+        assert requested == url
+        assert args[args.index("--max-filesize") + 1] == "2097152"
+        if url == SHORTS:
+            assert "181" in args[args.index("--match-filter") + 1]
+            assert "+ba" in args[args.index("--format") + 1]
+        path = Path(args[args.index("--output") + 1].replace("%(ext)s", "mp4"))
+        paths.append(path)
+        path.write_bytes(b"input")
+        yield SimpleNamespace(wait=AsyncMock(return_value=0))
+
+    prepare = AsyncMock(return_value=b"converted")
+    monkeypatch.setattr(clips, "_extractor", extractor)
+    monkeypatch.setattr(clips, "prepare_clip", prepare)
+    result = asyncio.run(clips.clip_upload(url))
+    assert result.data == b"converted"
+    assert prepare.await_args.args[1] == 1024**2
+    assert prepare.await_args.kwargs["tiktok"] == (url == TIKTOK)
+    assert not paths[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://vt.tiktok.com/AbCD123/",
+        "file:///tmp/x",
+        REEL + "?foo=bar",
+        SHORTS.replace("youtube.com", "youtube.com.evil.example"),
+    ],
+)
+def test_only_canonical_permalinks_are_downloaded(monkeypatch, url):
+    mock = AsyncMock()
+    monkeypatch.setattr(clips, "_extractor", mock)
+    assert asyncio.run(clips.clip_upload(url)) is None
+    mock.assert_not_called()
+
+
+def test_match_soundtrack_delay_and_reject_wrong_music_or_missing_speech():
+    rng = Random(42)
+    original = array("h", (rng.randrange(-1000, 1000) for _ in range(5000)))
+    shifted = array("h", [0] * 50) + original
+    assert _matching_delay(original, shifted) == 50
+    assert _matching_delay(shifted, original) == -50
+    assert _matching_delay(original, original[:2500]) is None
+    assert _matching_delay(original, original[::-1]) is None
+    shifted[3850:4100] = array("h", [0] * 250)
+    assert _matching_delay(original, shifted) is None
+    assert _matching_delay(array("h", [0] * 2000), array("h", [0] * 2000)) is None
+
+
+def test_restricted_reel_keeps_public_preview_and_explains_limit(monkeypatch):
+    monkeypatch.setattr(clips, "_extract", AsyncMock(side_effect=ValueError("restricted")))
+
+    def handler(request):
+        assert str(request.url) == REEL
+        return httpx.Response(
+            200,
+            text=f'<head><meta property="og:url" content="{REEL}">'
+            '<meta property="og:title" content="Original &amp; public">'
+            '<meta property="og:image" content="https://scontent.cdninstagram.com/cover.jpg"></head>',
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(clips.httpx, "AsyncClient", lambda **kw: client)
+    card = asyncio.run(clips.fetch_clip_card(REEL))
+    assert card.title == "Original & public"
+    (photo,) = attachments(card)
+    assert photo.kind == "photo"
+    assert "без входа" in card.video_notice
+    assert card.video_notice in str(build_article(card, photo, "", ""))
+    assert card.buttons[0].url == REEL
+
+
+@pytest.mark.parametrize(
+    "source,kind,url", [("tiktok", "tiktok", TIKTOK), ("youtube", "shorts", SHORTS), ("instagram", "reels", REEL)]
+)
+def test_send_video_before_cover_and_refresh_rejected_cache(tmp_path, monkeypatch, source, kind, url):
     async def run():
-        for data, valid in ((mp4, True), (b"<html>error", False), (mp4 + b"0" * 1024**2, False)):
-
-            @asynccontextmanager
-            async def extractor(url, *args, content=data):
-                assert url == TIKTOK
-                assert args[args.index("--max-filesize") + 1] == "1048576"
-                stream = asyncio.StreamReader()
-                stream.feed_data(content)
-                stream.feed_eof()
-                yield SimpleNamespace(stdout=stream, wait=AsyncMock(return_value=0))
-
-            monkeypatch.setattr(clips, "_extractor", extractor)
-            result = await clips.tiktok_upload(TIKTOK)
-            assert (result is not None) is valid
-            if valid:
-                assert result.data == data
-        assert await clips.tiktok_upload(REEL) is None
+        db = Database(str(tmp_path / "data.sqlite3"))
+        await db.connect()
+        try:
+            await db.init_schema()
+            await db.upsert_cached_media("video:" + url, "video", "old-sound")
+            await db.upsert_cached_media("video:v2:" + url, "video", "stale")
+            upload = BufferedInputFile(b"fresh", filename="clip.mp4")
+            download = AsyncMock(return_value=upload)
+            monkeypatch.setattr(messages, "clip_upload", download)
+            bad = TelegramBadRequest(SendRichMessage(chat_id=42, rich_message={"blocks": []}), "wrong file id")
+            delivered = SimpleNamespace(
+                rich_message=SimpleNamespace(blocks=[SimpleNamespace(video=SimpleNamespace(file_id="fresh"))])
+            )
+            send = AsyncMock(side_effect=[bad, delivered, delivered])
+            update = SimpleNamespace(effective_chat=SimpleNamespace(id=42), effective_user=None, message=None)
+            context = SimpleNamespace(
+                bot=SimpleNamespace(send_rich_message=send), application=SimpleNamespace(bot_data={"database": db})
+            )
+            card = MediaCard(
+                source, kind, url, title="Video", thumbnail_url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+            )
+            for _ in range(2):
+                await messages.send_media_card(update, context, card, None, PRIVATE_SETTINGS, None)
+            assert [call.kwargs["rich_message"].blocks[0].video.media for call in send.await_args_list] == [
+                "stale",
+                upload,
+                "fresh",
+            ]
+            download.assert_awaited_once_with(url)
+        finally:
+            await db.close()
 
     asyncio.run(run())
 
 
-def test_tiktok_inline_video_uses_stable_key_and_cleans_up(tmp_path, monkeypatch):
-    from aiogram.types import BufferedInputFile
+@pytest.mark.parametrize(
+    "source,kind,url", [("tiktok", "tiktok", TIKTOK), ("youtube", "shorts", SHORTS), ("instagram", "reels", REEL)]
+)
+def test_inline_video_uses_stable_key_and_cleans_up(tmp_path, monkeypatch, source, kind, url):
     from src.rendering.media_rich import inline_attachment, build_inline_article
 
     async def run():
@@ -262,21 +364,19 @@ def test_tiktok_inline_video_uses_stable_key_and_cleans_up(tmp_path, monkeypatch
             await db.init_schema()
             await db.set_setting("global", 0, "inline_cache_chat_id", "-1001")
             mock = AsyncMock(return_value=BufferedInputFile(b"test", filename="clip.mp4"))
-            monkeypatch.setattr("src.services.media_cache.tiktok_upload", mock)
+            monkeypatch.setattr("src.services.media_cache.clip_upload", mock)
             sent = SimpleNamespace(message_id=15, video=SimpleNamespace(file_id="telegram-id"))
             bot = SimpleNamespace(send_video=AsyncMock(return_value=sent), delete_message=AsyncMock())
             for token in ("one", "two"):
-                card = MediaCard(
-                    "tiktok", "tiktok", TIKTOK, video_url=f"https://v19.tiktok.com/media.mp4?token={token}"
-                )
+                card = MediaCard(source, kind, url, thumbnail_url=f"https://v19.tiktok.com/cover.jpg?token={token}")
                 media, keys = await inline_attachment(bot, db, card)
-                assert keys == ("video:" + TIKTOK,)
+                assert keys == ("video:v2:" + url,)
                 assert media.media.media == "telegram-id"
                 assert "tg://video?id=cover" in build_inline_article(card, media, "", "").html
-                assert await db.get_cached_media(card.video_url) is None
+                assert await db.get_cached_media(card.thumbnail_url) is None
             bot.send_video.assert_awaited_once()
             bot.delete_message.assert_awaited_once_with(chat_id=-1001, message_id=15)
-            mock.assert_awaited_once_with(TIKTOK)
+            mock.assert_awaited_once_with(url)
         finally:
             await db.close()
 

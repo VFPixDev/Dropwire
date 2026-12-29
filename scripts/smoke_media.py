@@ -8,6 +8,7 @@ import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from src.media.clip_video import _matching_delay, _sample, prepare_clip
 from src.media.compress import compress_image, probe_video
 from src.media.prepare import prepare_upload
 from src.services.youtube_downloader import YtDlpDownloader
@@ -37,6 +38,64 @@ def check_photo(ffmpeg: str) -> None:
     print("photo compression and alpha compositing: ok")
 
 
+async def check_clip(ffmpeg: str, root: Path) -> None:
+    source = root / "clip.mp4"
+    music = source.with_suffix(".mp3")
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=240x320:r=10:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=color=pink:amplitude=0.15:r=44100:d=3:seed=42,lowpass=f=400",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "32k",
+            str(source),
+            "-map",
+            "1:a",
+            "-af",
+            "adelay=50:all=1",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            str(music),
+        ],
+        check=True,
+        timeout=20,
+    )
+    original, _ = await _sample(source)
+    candidate, _ = await _sample(music)
+    assert _matching_delay(original, candidate) == 50
+    limit = 1024 * 1024
+    assert await prepare_clip(source, limit, 1, tiktok=True) is None
+    content = await prepare_clip(source, limit, 10, tiktok=True)
+    assert content and content.index(b"moov") < content.index(b"mdat") and len(content) <= limit
+    result = root / "result.mp4"
+    result.write_bytes(content)
+    metadata = probe_video(str(result))
+    assert metadata and metadata.audio_codec == "aac" and metadata.video_codec == "h264"
+    assert metadata.audio_bitrate and metadata.audio_bitrate > 64000
+    converted, _ = await _sample(result)
+    assert _matching_delay(original, converted) == 0
+    assert max(map(abs, converted)) > max(map(abs, original))
+    print("clip audio matching, gain, sync and streaming MP4: ok")
+
+
 async def main() -> None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -44,6 +103,7 @@ async def main() -> None:
     check_photo(ffmpeg)
     with TemporaryDirectory(prefix="dropwire_media_smoke_") as directory:
         root = Path(directory)
+        await check_clip(ffmpeg, root)
         source = root / "source.mp4"
         subprocess.run(
             [
