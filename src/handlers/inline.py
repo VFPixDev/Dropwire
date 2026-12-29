@@ -12,12 +12,10 @@ import time
 from aiogram.types import (
     InlineQueryResult,
     InlineQueryResultArticle,
-    InlineQueryResultPhoto,
+    InputRichMessage,
     InputRichMessageContent,
-    InputTextMessageContent,
     User,
 )
-from aiogram.enums import ParseMode
 
 from src.telegram_runtime import BadRequest, ContextTypes, Update
 from src.telegram_ui import InlineKeyboardButton, InlineKeyboardMarkup
@@ -26,15 +24,13 @@ from src.config import config
 from src.handlers.messages import telegram_timeout_kwargs
 from src.models.media_card import MediaCard
 from src.providers.link_router import LinkMatch, find_supported_links
-from src.providers.soundcloud import fetch_soundcloud_card
-from src.providers.spotify import fetch_spotify_card
-from src.providers.youtube import fetch_youtube_card
+from src.providers.cards import fetch_media_card
+from src.providers.media_urls import trusted_media_url
+from src.rendering.media_rich import build_inline_article, inline_attachment
 from src.rendering.hashtags import build_hashtags, render_hashtags
-from src.rendering.telegram_cards import format_card_text
 from src.rendering.twitter_rich import build_twitter_rich_message
-from src.rendering.youtube_rich import build_youtube_rich_message
 from src.services.database import Database
-from src.services.providers import is_provider_enabled
+from src.services.providers import PROVIDERS, is_provider_enabled
 from src.services.settings import EffectiveSettings, get_effective_settings, get_translation_language, is_user_allowed
 from src.twitter.loader import fetch_complete_tweet
 from src.twitter.normalize import extract_tweet_id, extract_username, normalize_url
@@ -49,15 +45,17 @@ INLINE_FETCH_TIMEOUT_SECONDS = 7
 INLINE_CACHE_SECONDS = 60
 INLINE_TWEET_CACHE_SECONDS = 300
 INLINE_TWEET_FAILURE_CACHE_SECONDS = 15
-INLINE_TWEET_CACHE_SIZE = 128
+INLINE_CACHE_SIZE = 128
 _inline_fetch_slots = asyncio.Semaphore(4)
+_article_cache: OrderedDict[tuple[str, str], tuple[float, MediaCard]] = OrderedDict()
+_article_tasks: dict[tuple[str, str], asyncio.Task[MediaCard]] = {}
 _tweet_cache: OrderedDict[str, tuple[float, Tweet | None]] = OrderedDict()
 _tweet_fetch_tasks: dict[str, asyncio.Task[Tweet | None]] = {}
 
 
 @dataclass(frozen=True)
 class BuiltInlineResult:
-    primary: InlineQueryResult
+    primary: InlineQueryResultArticle
     fallback: InlineQueryResultArticle
     cache_urls: tuple[str, ...] = ()
     cache_time: int = INLINE_CACHE_SECONDS
@@ -126,7 +124,10 @@ async def handle_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE
             raise
         logger.info("Telegram rejected inline preview, using article fallback: %s", exc)
         if database is not None and built.cache_urls:
-            await database.delete_cached_media(list(built.cache_urls))
+            try:
+                await database.delete_cached_media(list(built.cache_urls))
+            except Exception:
+                logger.warning("Could not invalidate media cache", exc_info=True)
         await _answer_inline(query, [built.fallback], cache_time=1)
 
 
@@ -170,7 +171,6 @@ async def _build_inline_result(
             text,
             preview_url,
             keyboard,
-            settings,
             sender_quote=sender_quote,
             hashtags=hashtags,
         )
@@ -179,52 +179,58 @@ async def _build_inline_result(
 
         return _build_status_result(link, title, "Публикация доступна по кнопке оригинала.")
 
-    card = await _fetch_media_card(link)
-    if card is None:
-        return None
-    if not settings.enable_hashtags:
-        card.hashtags = []
+    card = await _fetch_article(link)
+    quote = format_sender_quote(user, comment, settings.sender_quote_mode) if settings.include_sender_quote else ""
+    tags = render_hashtags(card.hashtags) if settings.enable_hashtags else ""
+    media, keys = await inline_attachment(update.get_bot(), database, card)
+    preview = trusted_media_url(card.source, card.thumbnail_url)
 
-    text = _prepend_sender_quote(format_card_text(card), user, comment, settings)
-    title = card.title or _source_title(card.source)
-    description = _card_description(card)
-    keyboard = _url_only_keyboard(card)
-    if card.source == "youtube":
-        sender_quote = (
-            format_sender_quote(user, comment, settings.sender_quote_mode) if settings.include_sender_quote else ""
+    def article(attachment, thumbnail):
+        message = build_inline_article(card, attachment, quote, tags)
+        identity = f"{link.url}:{message.html}:{thumbnail}:{keys if attachment else ()}"
+        return InlineQueryResultArticle(
+            id=sha256(identity.encode()).hexdigest()[:32],
+            title=_single_line(card.title or _source_title(card.source), 120),
+            description=_single_line(_card_description(card), 180),
+            thumbnail_url=thumbnail,
+            input_message_content=InputRichMessageContent(rich_message=message),
+            reply_markup=_url_only_keyboard(card),
         )
-        hashtags = render_hashtags(card.hashtags)
-        rich_result = await _build_rich_youtube_result(
-            update,
-            database,
-            link,
-            card,
-            title,
-            description,
-            text,
-            card.thumbnail_url,
-            keyboard,
-            settings,
-            sender_quote=sender_quote,
-            hashtags=hashtags,
-        )
-        if rich_result is not None:
-            return rich_result
 
-        fallback = _build_result(link, title, description, text, card.thumbnail_url, keyboard, settings).fallback
-        return BuiltInlineResult(primary=fallback, fallback=fallback)
-
-    return _build_result(link, title, description, text, card.thumbnail_url, keyboard, settings)
+    primary = article(media, preview)
+    fallback = article(None, None) if media or preview else primary
+    return BuiltInlineResult(primary=primary, fallback=fallback, cache_urls=keys)
 
 
-async def _fetch_media_card(link: LinkMatch) -> MediaCard | None:
-    if link.source == "youtube":
-        return await fetch_youtube_card(link.url)
-    if link.source == "spotify":
-        return await fetch_spotify_card(link.url)
-    if link.source == "soundcloud":
-        return await fetch_soundcloud_card(link.url)
-    return None
+async def _fetch_article(link: LinkMatch) -> MediaCard:
+    # Cache only public metadata. Sender quotes, keyboards and tags are built per request.
+    key = (link.source, link.url)
+    cached = _article_cache.get(key)
+    if cached and cached[0] > time.monotonic():
+        _article_cache.move_to_end(key)
+        return cached[1]
+
+    async def load() -> MediaCard:
+        async with asyncio.timeout(35), _inline_fetch_slots:
+            card = await fetch_media_card(link)
+        _article_cache[key] = (time.monotonic() + INLINE_CACHE_SECONDS, card)
+        _article_cache.move_to_end(key)
+        while len(_article_cache) > INLINE_CACHE_SIZE:
+            _article_cache.popitem(last=False)
+        return card
+
+    def finished(task: asyncio.Task) -> None:
+        _article_tasks.pop(key, None)
+        if not task.cancelled():
+            task.exception()
+
+    if key not in _article_tasks:
+        if len(_article_tasks) >= INLINE_CACHE_SIZE:
+            raise RuntimeError("Too many pending inline articles")
+        task = asyncio.create_task(load())
+        _article_tasks[key] = task
+        task.add_done_callback(finished)
+    return await asyncio.shield(_article_tasks[key])
 
 
 async def _fetch_tweet(url: str, language: str | None) -> Tweet | None:
@@ -248,7 +254,7 @@ async def _fetch_tweet(url: str, language: str | None) -> Tweet | None:
 
     task = _tweet_fetch_tasks.get(key)
     if task is None:
-        if len(_tweet_fetch_tasks) >= INLINE_TWEET_CACHE_SIZE:
+        if len(_tweet_fetch_tasks) >= INLINE_CACHE_SIZE:
             return None
         task = asyncio.create_task(
             _load_and_cache_tweet(key, normalized_url, tweet_id, username, language),
@@ -280,7 +286,7 @@ async def _load_and_cache_tweet(
         )
         _tweet_cache[key] = (time.monotonic() + ttl, tweet)
         _tweet_cache.move_to_end(key)
-        while len(_tweet_cache) > INLINE_TWEET_CACHE_SIZE:
+        while len(_tweet_cache) > INLINE_CACHE_SIZE:
             _tweet_cache.popitem(last=False)
         return tweet
     finally:
@@ -297,7 +303,7 @@ def _translation_incomplete(tweet: Tweet, language: str | None) -> bool:
 
 
 async def shutdown_inline_tasks() -> None:
-    tasks = tuple(_tweet_fetch_tasks.values())
+    tasks = (*_tweet_fetch_tasks.values(), *_article_tasks.values())
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -310,57 +316,12 @@ def _build_status_result(link: LinkMatch, title: str, description: str) -> Built
         id=f"s{result_key}",
         title=title,
         description=description,
-        input_message_content=InputTextMessageContent(
-            message_text=f"<b>{escape(title)}</b>\n\n{escape(link.url)}",
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+        input_message_content=InputRichMessageContent(
+            rich_message=InputRichMessage(html=f"<p><b>{escape(title)}</b></p><p>{escape(description)}</p>"),
         ),
         reply_markup=keyboard,
     )
     return BuiltInlineResult(primary=article, fallback=article)
-
-
-def _build_result(
-    link: LinkMatch,
-    title: str,
-    description: str,
-    text: str,
-    preview_url: str | None,
-    keyboard: InlineKeyboardMarkup | None,
-    settings: EffectiveSettings,
-) -> BuiltInlineResult:
-    safe_title = _single_line(title, 120) or _source_title(link.source)
-    safe_description = _single_line(description, 180)
-    message_text = _fit_message_text(text, safe_title, link.url)
-    result_key = sha256(f"{link.source}:{link.url}:{message_text}".encode("utf-8")).hexdigest()[:32]
-    article = InlineQueryResultArticle(
-        id=f"a{result_key}",
-        title=safe_title,
-        description=safe_description,
-        thumbnail_url=preview_url,
-        input_message_content=InputTextMessageContent(
-            message_text=message_text,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
-        ),
-        reply_markup=keyboard,
-    )
-
-    if not preview_url or len(message_text) > 1024:
-        return BuiltInlineResult(primary=article, fallback=article)
-
-    photo = InlineQueryResultPhoto(
-        id=f"p{result_key}",
-        photo_url=preview_url,
-        thumbnail_url=preview_url,
-        title=safe_title,
-        description=safe_description,
-        caption=message_text,
-        parse_mode=ParseMode.HTML,
-        show_caption_above_media=settings.caption_above_media,
-        reply_markup=keyboard,
-    )
-    return BuiltInlineResult(primary=photo, fallback=article)
 
 
 async def _build_rich_twitter_result(
@@ -373,7 +334,6 @@ async def _build_rich_twitter_result(
     text: str,
     preview_url: str | None,
     keyboard: InlineKeyboardMarkup | None,
-    settings: EffectiveSettings,
     sender_quote: str = "",
     hashtags: str = "",
 ) -> BuiltInlineResult | None:
@@ -390,7 +350,6 @@ async def _build_rich_twitter_result(
 
     safe_title = _single_line(title, 120) or _source_title(link.source)
     safe_description = _single_line(description, 180)
-    fallback = _build_status_result(link, title, "Публикация доступна по кнопке оригинала.").fallback
     result_key = sha256(f"rich-v3:{link.url}:{text}".encode("utf-8")).hexdigest()[:32]
     article = InlineQueryResultArticle(
         id=f"r{result_key}",
@@ -400,73 +359,23 @@ async def _build_rich_twitter_result(
         input_message_content=InputRichMessageContent(rich_message=rich.message),
         reply_markup=keyboard,
     )
+    fallback = article
+    if rich.cache_urls or preview_url:
+        plain = await build_twitter_rich_message(
+            update.get_bot(), None, tweet, sender_quote=sender_quote, hashtags=hashtags, inline=True, media_mode="none"
+        )
+        fallback = article.model_copy(
+            update={
+                "id": f"f{result_key}",
+                "thumbnail_url": None,
+                "input_message_content": InputRichMessageContent(rich_message=plain.message),
+            }
+        )
     return BuiltInlineResult(
         primary=article,
         fallback=fallback,
         cache_urls=rich.cache_urls,
     )
-
-
-async def _build_rich_youtube_result(
-    update: Update,
-    database: Database | None,
-    link: LinkMatch,
-    card: MediaCard,
-    title: str,
-    description: str,
-    text: str,
-    preview_url: str | None,
-    keyboard: InlineKeyboardMarkup | None,
-    settings: EffectiveSettings,
-    sender_quote: str = "",
-    hashtags: str = "",
-) -> BuiltInlineResult | None:
-    rich = await build_youtube_rich_message(
-        update.get_bot(),
-        database,
-        card,
-        sender_quote=sender_quote,
-        hashtags=hashtags,
-        inline=True,
-    )
-    if rich is None:
-        return None
-
-    safe_title = _single_line(title, 120) or _source_title(link.source)
-    safe_description = _single_line(description, 180)
-    fallback = _build_result(link, title, description, text, preview_url, keyboard, settings).fallback
-    result_key = sha256(f"youtube-rich-v1:{link.url}:{text}".encode("utf-8")).hexdigest()[:32]
-    article = InlineQueryResultArticle(
-        id=f"y{result_key}",
-        title=safe_title,
-        description=safe_description,
-        thumbnail_url=preview_url,
-        input_message_content=InputRichMessageContent(rich_message=rich.message),
-        reply_markup=keyboard,
-    )
-    return BuiltInlineResult(
-        primary=article,
-        fallback=fallback,
-        cache_urls=rich.cache_urls,
-    )
-
-
-def _fit_message_text(text: str, title: str, original_url: str) -> str:
-    if len(text) <= 4096:
-        return text
-    available = max(0, 4096 - len(title) - len(original_url) - 40)
-    return f"<b>{escape(title)}</b>\n\n{escape(_single_line(text, available))}\n\n{escape(original_url)}"
-
-
-def _prepend_sender_quote(
-    text: str,
-    user: User,
-    comment: str | None,
-    settings: EffectiveSettings,
-) -> str:
-    if not settings.include_sender_quote:
-        return text
-    return f"{format_sender_quote(user, comment, settings.sender_quote_mode)}\n\n{text}"
 
 
 def _url_only_keyboard(card: MediaCard) -> InlineKeyboardMarkup | None:
@@ -493,12 +402,7 @@ def _card_description(card: MediaCard) -> str:
 
 
 def _source_title(source: str) -> str:
-    return {
-        "twitter": "Twitter/X",
-        "youtube": "YouTube",
-        "spotify": "Spotify",
-        "soundcloud": "SoundCloud",
-    }.get(source, config.APP_NAME)
+    return PROVIDERS.get(source, config.APP_NAME)
 
 
 def _plain_description(text: str) -> str:
@@ -514,9 +418,13 @@ def _single_line(text: str, limit: int) -> str:
 
 async def _answer_inline(query, results: list[InlineQueryResult], cache_time: int = INLINE_CACHE_SECONDS) -> None:
     timeouts = telegram_timeout_kwargs()
-    await query.answer(
-        results=results,
-        cache_time=cache_time,
-        is_personal=True,
-        request_timeout=min(timeouts["request_timeout"], 5),
-    )
+    try:
+        await query.answer(
+            results=results,
+            cache_time=cache_time,
+            is_personal=True,
+            request_timeout=min(timeouts["request_timeout"], 5),
+        )
+    except BadRequest as exc:
+        if "query is too old" not in exc.message.lower() and "query id is invalid" not in exc.message.lower():
+            raise

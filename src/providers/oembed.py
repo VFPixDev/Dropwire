@@ -47,12 +47,12 @@ async def fetch_oembed(endpoint: str, shared_url: str, expected_provider: str) -
     if str(payload.get("provider_name", "")).lower() != expected_provider.lower():
         raise OEmbedError(f"Неожиданный источник метаданных {expected_provider}")
 
-    title = str(payload.get("title", "")).strip()
+    title = _optional_text(payload.get("title"), 500)
     if not title:
         raise ValueError(f"У {expected_provider}-ссылки нет доступного названия")
 
     return OEmbedData(
-        title=title[:500],
+        title=title,
         thumbnail_url=_optional_text(payload.get("thumbnail_url"), 2048),
         author_name=_optional_text(payload.get("author_name"), 200),
         author_url=_optional_text(payload.get("author_url"), 2048),

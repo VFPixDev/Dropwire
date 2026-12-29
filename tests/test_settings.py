@@ -21,7 +21,6 @@ def test_group_settings_override_global_while_private_defaults_are_fixed(tmp_pat
         await database.init_schema()
         try:
             await database.set_setting("global", GLOBAL_OWNER_ID, "enable_hashtags", "1")
-            await database.set_setting("global", GLOBAL_OWNER_ID, "caption_above_media", "0")
             await database.set_setting("global", GLOBAL_OWNER_ID, "reply_to_message", "1")
             await database.set_setting("global", GLOBAL_OWNER_ID, "include_sender_quote", "1")
             await database.set_setting("group", -100, "enable_hashtags", "0")
@@ -40,7 +39,6 @@ def test_group_settings_override_global_while_private_defaults_are_fixed(tmp_pat
 
             assert group_settings.enable_hashtags is False
             assert dm_settings.enable_hashtags is False
-            assert dm_settings.caption_above_media is True
             assert dm_settings.reply_to_message is False
             assert dm_settings.include_sender_quote is False
         finally:

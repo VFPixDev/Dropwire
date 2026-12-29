@@ -39,33 +39,38 @@ async def fetch_spotify_card(url: str) -> MediaCard:
 
     if entity_type and entity_id and config.SPOTIFY_CLIENT_ID and config.SPOTIFY_CLIENT_SECRET:
         try:
-            metadata = await _fetch_spotify_metadata(entity_type, entity_id)
+            response = await _fetch_spotify_metadata(entity_type, entity_id)
+            if isinstance(response, dict):
+                metadata = response
         except Exception as exc:
             logger.warning("Spotify Web API недоступен, используется oEmbed: %s", exc)
 
     title = str(metadata.get("name") or oembed.title).strip()
-    author = _spotify_author(entity_type, metadata)
+    author = _spotify_author(entity_type, metadata) or oembed.author_name
     thumbnail = _spotify_thumbnail(entity_type, metadata) or oembed.thumbnail_url
     duration_text = _format_duration_ms(metadata.get("duration_ms"))
     published_at = _spotify_published_at(entity_type, metadata)
-    author_tag = author
+    media_type = {
+        "show": "podcast",
+        "episode": "podcast",
+        "artist": "artist",
+        "playlist": "playlist",
+        "album": "album",
+    }.get(entity_type, "music")
 
     return MediaCard(
         source="spotify",
-        media_type="podcast" if entity_type in {"show", "episode"} else "music",
+        media_type=media_type,
         original_url=url,
         title=title,
         author_name=author,
-        author_handle=author_tag,
+        author_handle=author,
+        author_url=oembed.author_url,
         published_at=published_at,
         thumbnail_url=thumbnail,
         duration_text=duration_text,
         buttons=[Button(text="▶ Открыть в Spotify", url=url)],
-        hashtags=build_hashtags(
-            "spotify",
-            "podcast" if entity_type in {"show", "episode"} else "music",
-            author_tag,
-        ),
+        hashtags=build_hashtags("spotify", media_type, author),
     )
 
 

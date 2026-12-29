@@ -11,9 +11,9 @@ from aiogram.types import (
     RichTextUrl,
 )
 
-from src.handlers.messages import _try_send_rich_youtube_card
+from src.handlers.messages import send_media_card
 from src.models.media_card import Button, CardStats, MediaCard
-from src.rendering.youtube_rich import build_youtube_rich_message, format_youtube_metadata
+from src.rendering.media_rich import attachments, build_article, build_inline_article, inline_attachment, format_metadata
 from src.services.database import Database
 from src.services.settings import EffectiveSettings
 
@@ -52,14 +52,12 @@ def _card() -> MediaCard:
 
 
 def test_youtube_metadata_matches_compact_native_style():
-    assert format_youtube_metadata(_card()) == "37 тыс. просмотров · 01.07.2026 · 3:26"
+    assert format_metadata(_card()) == "37 тыс. просмотров · 01.07.2026 · 3:26"
 
 
 def test_youtube_rich_message_uses_cover_title_channel_and_metadata():
-    built = asyncio.run(build_youtube_rich_message(None, None, _card(), hashtags="#youtube #video #nocoldiz"))
-
-    assert built is not None
-    blocks = built.message.blocks
+    card = _card()
+    blocks = build_article(card, attachments(card)[0], "", "#youtube #video #nocoldiz").blocks
     assert isinstance(blocks[0], InputRichBlockPhoto)
     assert blocks[0].photo.media == THUMBNAIL
     assert isinstance(blocks[1], InputRichBlockParagraph)
@@ -80,20 +78,13 @@ def test_youtube_inline_rich_message_reuses_cached_thumbnail(tmp_path):
         await database.init_schema()
         try:
             await database.upsert_cached_media(THUMBNAIL, "photo", "cached-cover")
-            built = await build_youtube_rich_message(
-                None,
-                database,
-                _card(),
-                hashtags="#youtube #video #nocoldiz",
-                inline=True,
-            )
-
-            assert built is not None
-            assert built.cache_urls == (THUMBNAIL,)
-            assert built.message.html.startswith('<img src="tg://photo?id=cover"/>')
-            assert len(built.message.media) == 1
-            assert "<hr/><footer>#youtube #video #nocoldiz</footer>" in built.message.html
-            assert built.message.media[0].media.media == "cached-cover"
+            media, keys = await inline_attachment(None, database, _card())
+            built = build_inline_article(_card(), media, "", "#youtube #video #nocoldiz")
+            assert keys == (THUMBNAIL,)
+            assert built.html.startswith('<img src="tg://photo?id=cover"/>')
+            assert len(built.media) == 1
+            assert "<hr/><footer>#youtube #video #nocoldiz</footer>" in built.html
+            assert built.media[0].media.media == "cached-cover"
         finally:
             await database.close()
 
@@ -120,13 +111,12 @@ def test_youtube_handler_sends_one_rich_message_with_existing_buttons(tmp_path):
                 reply_in_groups=True,
                 remove_message_in_groups=False,
                 reply_to_message=True,
-                caption_above_media=True,
                 enable_hashtags=True,
                 include_sender_quote=False,
                 sender_quote_mode="name",
             )
 
-            sent = await _try_send_rich_youtube_card(update, context, _card(), None, settings, None)
+            sent = await send_media_card(update, context, _card(), None, settings, None)
 
             assert sent.message_id == 101
             assert len(bot.calls) == 1

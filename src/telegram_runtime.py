@@ -48,11 +48,15 @@ class MessageAdapter:
 class CallbackQueryAdapter:
     def __init__(self, query: CallbackQuery) -> None:
         self.raw = query
+        self.answered = False
         self.data = query.data
         self.from_user = query.from_user
         self.message = MessageAdapter(query.message) if isinstance(query.message, Message) else query.message
 
     async def answer(self, *args, **kwargs):
+        if self.answered:
+            return None
+        self.answered = True
         try:
             return await self.raw.answer(*args, **kwargs)
         except TelegramBadRequest as exc:
@@ -61,8 +65,14 @@ class CallbackQueryAdapter:
             return None
 
     async def edit_message_text(self, text: str, **kwargs):
+        await self.answer()
         if isinstance(self.raw.message, Message):
-            return await self.raw.message.edit_text(text=text, **kwargs)
+            try:
+                return await self.raw.message.edit_text(text=text, **kwargs)
+            except TelegramBadRequest as exc:
+                if "message is not modified" in exc.message.lower():
+                    return None
+                raise
         return await self.raw.bot.edit_message_text(
             text=text,
             inline_message_id=self.raw.inline_message_id,
@@ -119,7 +129,6 @@ InvalidToken = TelegramUnauthorizedError
 NetworkError = TelegramNetworkError
 RetryAfter = TelegramRetryAfter
 TelegramError = TelegramAPIError
-TimedOut = TelegramNetworkError
 
 
 def message_update(message: Message, bot: BotAdapter, update_id: int = 0) -> Update:

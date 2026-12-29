@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import SendPhoto
+from aiogram.methods import SendRichMessage
+from aiogram.types import InputRichBlockPhoto
 
 from src.handlers import messages
 from src.models.media_card import Button, MediaCard
@@ -58,7 +59,9 @@ def test_reply_routing_respects_group_settings_and_implicit_topic_roots(chat_typ
         assert parameters.allow_sending_without_reply is True
 
 
-@pytest.mark.parametrize("provider", ["twitter", "youtube", "spotify", "soundcloud", "photo-fallback"])
+@pytest.mark.parametrize(
+    "provider", ["twitter", "youtube", "spotify", "soundcloud", "instagram", "tiktok", "photo-fallback"]
+)
 @pytest.mark.parametrize("remove_source", [True, False])
 def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
     tmp_path, monkeypatch, provider, remove_source
@@ -79,6 +82,8 @@ def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
                 "youtube": "https://youtu.be/dQw4w9WgXcQ",
                 "spotify": "https://open.spotify.com/track/abc",
                 "soundcloud": "https://soundcloud.com/artist/track",
+                "instagram": "https://www.instagram.com/reel/Chunk8-jurw/",
+                "tiktok": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
                 "photo-fallback": "https://open.spotify.com/track/abc",
             }
             update = make_update()
@@ -93,10 +98,12 @@ def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
                     "video" if source == "youtube" else "music",
                     urls[provider],
                     title="Post",
-                    thumbnail_url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                    thumbnail_url="https://i.scdn.co/image/cover"
+                    if source == "spotify"
+                    else "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
                     buttons=[Button("Open", url=urls[provider])],
                 )
-                monkeypatch.setattr(messages, f"fetch_{source}_card", AsyncMock(return_value=card))
+                monkeypatch.setattr(messages, "fetch_media_card", AsyncMock(return_value=card))
 
             events = []
             sent_cards = []
@@ -109,8 +116,10 @@ def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
                 return SimpleNamespace(message_id=900)
 
             async def send_card(**kwargs):
-                if provider == "photo-fallback":
-                    raise TelegramBadRequest(SendPhoto(chat_id=-100, photo="file"), "photo rejected")
+                if provider == "photo-fallback" and isinstance(kwargs["rich_message"].blocks[0], InputRichBlockPhoto):
+                    raise TelegramBadRequest(
+                        SendRichMessage(chat_id=-100, rich_message=kwargs["rich_message"]), "photo rejected"
+                    )
                 sent_cards.append(kwargs)
                 events.append("card")
                 return SimpleNamespace(message_id=900)
@@ -121,7 +130,6 @@ def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
             bot = SimpleNamespace(
                 send_message=send_message,
                 send_rich_message=send_card,
-                send_photo=send_card,
                 delete_message=delete_message,
             )
             context = SimpleNamespace(bot=bot, application=SimpleNamespace(bot_data={"database": database}))
@@ -129,6 +137,7 @@ def test_group_card_replies_to_recipient_and_only_removes_link_sender_text(
             await messages.handle_message(update, context)
 
             assert len(sent_cards) == 1
+            assert "rich_message" in sent_cards[0]
             assert sent_cards[0]["reply_parameters"].message_id == 101
             assert sent_cards[0]["message_thread_id"] == 88
             assert sent_cards[0]["reply_parameters"].allow_sending_without_reply is True

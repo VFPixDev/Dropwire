@@ -1,8 +1,10 @@
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS system
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS system
 
 ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV XDG_CACHE_HOME=/tmp/.cache \
+    DENO_DIR=/tmp/deno \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1

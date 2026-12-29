@@ -59,6 +59,7 @@ class FakeAsyncClient:
 
 def test_fetch_youtube_card_omits_description_and_uses_channel_handle(monkeypatch):
     monkeypatch.setattr("src.providers.youtube.config.YOUTUBE_API_KEY", "key")
+    monkeypatch.setattr("src.providers.youtube.config.WEB_BASE_URL", "https://example.com")
     monkeypatch.setattr("src.providers.youtube.httpx.AsyncClient", FakeAsyncClient)
 
     card = asyncio.run(fetch_youtube_card("https://youtu.be/dQw4w9WgXcQ"))

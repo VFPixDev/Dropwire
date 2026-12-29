@@ -1,89 +1,121 @@
+<div align="center">
+
 # Dropwire
 
-Dropwire — anything worth sharing, delivered to Telegram.
+**Отправьте ссылку в Telegram и получите одну статью с медиа, автором и кнопкой оригинала.**
 
-Dropwire is one Telegram bot that turns social links into compact media cards.
+[![CI](https://github.com/VFPixDev/Dropwire/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/VFPixDev/Dropwire/actions/workflows/ci.yml)
+[![Release](https://github.com/VFPixDev/Dropwire/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/VFPixDev/Dropwire/actions/workflows/release.yml)
+[![Версия](https://img.shields.io/github/v/release/VFPixDev/Dropwire)](https://github.com/VFPixDev/Dropwire/releases/latest)
+[![MIT](https://img.shields.io/badge/license-MIT-19795d)](LICENSE)
 
-## Providers
+[Запуск](#запуск) · [Источники](#источники) · [Настройки](#настройки) · [Обновление](#обновление) · [Разработка](#разработка)
 
-- Twitter/X: text, photos, native GIF animations, video, stats, quotes, replies, polls and optional translation.
-- YouTube: thumbnail, title, author, duration, date, stats and browser downloads.
-- Spotify: artwork and title without credentials; richer metadata with optional API credentials.
-- SoundCloud: artwork, title and author through the official oEmbed endpoint.
+</div>
 
-Every card can include source, media type and author hashtags. A comment before the first link is rendered as a sender quote. Multiple supported links in one message are handled in order.
+## Запуск
 
-Inline mode is supported after enabling it in BotFather: type `@dropwire_bot <link>` in any Telegram chat and select the generated result. Twitter/X uses Telegram Rich Messages for structured text, native multi-photo collages, quoted/replied-to post media and the original-link button in one message. GIF posts use native Telegram animation playback. Telegram does not expose the destination chat ID to inline bots, so inline results use Dropwire's compact private-chat defaults; group-specific settings cannot apply.
-
-## Telegram UX
-
-- `/start` - main menu.
-- `/settings` - settings for the current context.
-- `/downloads` - recent files that are still retained.
-- `/help` - supported links and usage.
-- `/admin` - owner-only provider controls and runtime counters.
-- `/del` - in a group, reply to a Dropwire card to remove it. The original link sender and group administrators are allowed.
-
-Settings are deliberately separated by scope:
-
-- Global settings are available only to users listed in `BOT_ADMIN_IDS`.
-- Group settings are edited in DM by the user who added the bot or a current Telegram group administrator.
-- Private chats and inline results use fixed compact defaults: caption above media, no hashtags, sender quote or reply.
-- Translation uses the group setting first, then the sender's setting, then the global default. **Inherit** clears an override. **Off** disables translation in that scope. Group translation requires group admin rights.
-- With **Reply to message** enabled, a link posted as a reply in a group produces a card replying to the same person/message. Enable **Remove original** to remove the sender's text link after successful processing; user attachments with caption links are retained. Forum topic placement is preserved.
-- Group profiles can be reset to inherited global values.
-
-## Quick Start
-
-The release image is published as `ghcr.io/vfpixdev/dropwire`. For a private package, authenticate once with a GitHub token that has `read:packages`, then start the latest release:
+Нужны Docker с Compose и токен от [@BotFather](https://t.me/BotFather). Готовый образ [ghcr.io/vfpixdev/dropwire](https://github.com/VFPixDev/Dropwire/pkgs/container/dropwire) доступен для Linux amd64 и arm64.
 
 ```bash
-docker login ghcr.io
+git clone https://github.com/VFPixDev/Dropwire.git
+cd Dropwire
 cp .env.example .env
-# Set BOT_TOKEN, BOT_ADMIN_IDS and YOUTUBE_API_KEY.
-DROPWIRE_IMAGE=ghcr.io/vfpixdev/dropwire:latest docker compose up -d
+chmod 600 .env
+```
+
+Впишите в `.env` свой `BOT_TOKEN` и числовой Telegram ID в `BOT_ADMIN_IDS`. Для нескольких владельцев разделите ID запятыми. Пустой `TELEGRAM_USER_IDS` разрешает доступ всем пользователям.
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
+docker compose logs --tail 30 dropwire-bot
+```
+
+Откройте личный чат с ботом, нажмите **Старт** и отправьте ссылку. Для проверки подойдёт `https://youtu.be/jNQXAC9IVRw`. Включать веб-загрузки и получать ключи музыкальных сервисов для первого запуска не требуется.
+
+> [!TIP]
+> Для собственной сборки выполните `docker build --pull --no-cache-filter system -t dropwire:local .`, затем `DROPWIRE_IMAGE=dropwire:local docker compose up -d`. Это также позволяет проверить ветку до публикации релиза.
+
+## Источники
+
+| Сервис | Пример ссылки | Что появится в статье |
+|---|---|---|
+| Twitter / X | `x.com/user/status/123` | Текст, фото, видео, GIF, цитаты, ответы, опросы и перевод |
+| YouTube | `youtu.be/VIDEO_ID`, `youtube.com/watch?v=VIDEO_ID` | Обложка, название, канал и доступные метаданные |
+| YouTube Shorts | `youtube.com/shorts/VIDEO_ID` | Метка Shorts, переход в вертикальный плеер, выбор качества при включённых загрузках |
+| TikTok | `tiktok.com/@user/video/123`, `vm.tiktok.com/…`, `vt.tiktok.com/…` | Видео или обложка, описание, автор и доступная статистика |
+| Instagram Reels | `instagram.com/reel/CODE/`, `instagram.com/reels/CODE/` | Видео или обложка, автор и описание |
+| Spotify | `open.spotify.com/track/ID`, `spotify.link/…` | Обложка, название, тип записи и доступные сведения об исполнителе |
+| SoundCloud | `soundcloud.com/artist/track`, `on.soundcloud.com/…` | Обложка, название, автор и переход в сервис |
+
+Используйте полные ссылки с `https://`. В одном сообщении можно отправить до пяти ссылок по умолчанию. Бот сохраняет порядок, пропускает повторы и прикрепляет комментарий перед первой ссылкой к первой статье, если включена цитата отправителя.
+
+Все карточки используют **Telegram Rich Messages**. Если Telegram отклоняет вложение, бот сохраняет содержимое статьи и ссылку на оригинал. Для TikTok и Reels подходят публичные видео, доступные с сервера без входа в аккаунт. Региональные ограничения, требования авторизации и лимит размера могут помешать воспроизведению. Музыка остаётся в исходном сервисе.
+
+## Настройки
+
+| Команда | Действие |
+|---|---|
+| `/start` и `/help` | Меню, примеры ссылок и справка |
+| `/settings` | Перевод, настройки групп и глобальные параметры |
+| `/downloads` | Последние доступные файлы и новые ссылки в личном чате |
+| `/del` | Ответьте на статью в группе, чтобы удалить карточки исходного сообщения |
+| `/admin` | В личном чате владельца доступны переключатели источников и счётчики |
+
+### Группы и перевод
+
+Добавьте бота в группу. В личном чате откройте **Настройки → Группы**, выберите чат и включите ответы. Управлять профилем может действующий администратор или участник, добавивший бота. Для чтения обычных сообщений проверьте режим приватности бота в BotFather. Если автоматические ответы выключены, упомяните бота вместе со ссылкой.
+
+- Ответы сохраняют тему форума и могут продолжать исходную ветку обсуждения.
+- Удаление исходного текста требует соответствующего права Telegram и происходит после успешной обработки всех ссылок. Сообщения с пользовательскими вложениями сохраняются.
+- Перевод X выбирается по порядку «группа → отправитель → глобальная настройка». «Выключить» блокирует наследование. «Наследовать» снимает переопределение.
+- При отсутствии перевода у FxTwitter бот может отправлять публичный текст поста, цитаты и ответа в MyMemory. Чтобы отключить этот резервный сервис, задайте `TWITTER_TRANSLATION_FALLBACK=0`.
+
+### Inline и медиакэш
+
+В BotFather включите `/setinline`. Введите в любом чате `@имя_бота https://…` и выберите статью. В личных чатах и inline используются компактные настройки без групповых хештегов и цитаты отправителя. Inline показывает только кнопки со ссылками.
+
+Для вложений inline нужны Telegram `file_id`. Бот сохраняет их при обычной отправке. Чтобы готовить ещё не встречавшиеся файлы, создайте закрытый канал, добавьте бота с правами публикации и удаления, откройте **Настройки → Глобальные → Технический медиакэш** и перешлите сообщение из канала. Бот удаляет временные публикации после загрузки. Записи кэша старше 30 дней очищаются автоматически.
+
+### Ключи и загрузки
+
+Полный список переменных приведён в [образце окружения](.env.example).
+
+| Переменная | Назначение |
+|---|---|
+| `YOUTUBE_API_KEY` | Просмотры, дата и длительность. Без ключа и при ошибке API используется oEmbed |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Расширенные сведения Spotify |
+| `MAX_LINKS_PER_MESSAGE`, `MAX_MEDIA_MB` | Ограничения на число ссылок и размер медиа |
+| `WEB_BASE_URL`, `DOWNLOAD_TOKEN_SECRET` | Адрес сервиса выдачи файлов и отдельный секрет подписи |
+| `DOWNLOAD_LINK_TTL_MINUTES`, `DOWNLOAD_FILE_RETENTION_HOURS` | Срок действия ссылки и время хранения файла, по умолчанию 60 минут и 24 часа |
+
+<details>
+<summary><strong>Как включить скачивание YouTube и Shorts</strong></summary>
+
+1. Выпустите TLS-сертификат и замените домен и пути сертификата в [конфигурации Nginx](deploy/nginx/dropwire.conf). Для Nginx на хосте оставьте `WEB_BIND_ADDRESS=127.0.0.1`. При размещении в Docker используйте общую сеть и upstream `dropwire-web:8080`.
+2. В `.env` задайте `WEB_BASE_URL=https://ваш-домен` и отдельный `DOWNLOAD_TOKEN_SECRET` длиной от 32 символов. Сгенерировать его можно командой `openssl rand -hex 32`.
+3. Подключите конфигурацию Nginx, выполните `sudo nginx -t && sudo systemctl reload nginx` и `docker compose up -d`.
+4. Отправьте YouTube-ссылку в чат и нажмите **Скачать**. Бот предложит качество в личном чате. Видео готовится в MP4/H.264 с AAC при наличии звука, аудио отдельно в M4A. Сервер поддерживает HTTP Range.
+
+Ссылка даёт доступ к файлу до истечения срока. Не публикуйте её в логах. Пока файл хранится, через `/downloads` можно получить новую ссылку. Подробнее в [памятке по безопасности](.github/SECURITY.md).
+
+</details>
+
+## Обновление
+
+```bash
+docker compose pull
+docker compose up -d
 docker compose ps
 ```
 
-Use a version tag such as `:1.4.1` to pin a deployment. Pushing a `vMAJOR.MINOR.PATCH` tag runs CI, publishes the Linux amd64 and arm64 image to GHCR, and creates the GitHub Release with the tag annotation as its notes.
+По умолчанию используется `latest`. Для фиксации версии или отката укажите в `.env` значение `DROPWIRE_IMAGE=ghcr.io/vfpixdev/dropwire:1.4.2`, подставив нужную версию из [релизов](https://github.com/VFPixDev/Dropwire/releases). Перед обновлением сохраните резервную копию тома `data`. Бот работает в режиме polling, оставляйте один экземпляр на токен.
 
-To build from the checked-out source instead:
+## Разработка
 
-```bash
-cp .env.example .env
-# Set BOT_TOKEN, BOT_ADMIN_IDS and YOUTUBE_API_KEY.
-docker build --pull --no-cache-filter system -t dropwire:local .
-DROPWIRE_IMAGE=dropwire:local docker compose up -d
-docker compose ps
-```
-
-Enable inline mode once in `@BotFather`: run `/setinline`, select `@dropwire_bot`, and set a placeholder such as `Вставьте ссылку из Twitter, YouTube, Spotify или SoundCloud`.
-
-### Inline Twitter media
-
-Rich inline messages can use only media already uploaded to Telegram. In the owner settings, open **Global settings -> Technical media cache**, add the bot to a private channel with posting and deletion rights, then forward any message from that channel to the bot to connect it.
-
-For uncached Twitter media and YouTube thumbnails, Dropwire briefly uploads the file to this channel, stores only the reusable Telegram `file_id` and technical dimensions in SQLite, and immediately deletes the staging message. If Twitter media is unavailable, inline mode keeps the Rich Message layout, available attachments and the original-link button, with a notice about missing media. Ordinary Twitter cards also retain this layout when media fails; the legacy album and separate pointing-finger message have been removed.
-
-When translation is enabled, Dropwire tries FxTwitter first. If the translation is missing or invalid, MyMemory can translate the public X text in the post, quote, or reply. The fallback has a shared service quota. Set `TWITTER_TRANSLATION_FALLBACK=0` to use FxTwitter alone. If no translation is available, the card displays the original text without a translation label for that text.
-
-The web service is exposed on `http://localhost:8080` by default. YouTube browser links stay disabled until `WEB_BASE_URL` is a public HTTPS address that reaches this service.
-
-### Nginx reverse proxy
-
-The included [Nginx config](deploy/nginx/dropwire.conf) is intended for Nginx running on the Docker host. It exposes only signed download links, keeps the application port bound to localhost, and preserves HTTP Range requests required for seeking in iPhone Safari and the native player.
-
-1. Replace every `dropwire.example.com` in `deploy/nginx/dropwire.conf` with your domain.
-2. Issue a Let's Encrypt certificate, for example with `sudo certbot certonly --standalone -d your-domain.example`, and verify the certificate paths in the config.
-3. Copy or link the config into `/etc/nginx/conf.d/dropwire.conf`.
-4. Set `WEB_BASE_URL=https://your-domain.example` in `.env`.
-5. Run `sudo nginx -t && sudo systemctl reload nginx`, then restart Dropwire.
-
-Keep `WEB_BIND_ADDRESS=127.0.0.1` when Nginx runs on the host. If Nginx runs in Docker instead, connect it to `dropwire-network`, remove the host port mapping, and change the upstream to `dropwire-web:8080`.
-
-## Local development
-
-Use Python 3.15 to match the Docker image. Install FFmpeg (including ffprobe) for media conversion and Deno for YouTube downloads. On Linux and macOS, run the following from the repository root.
+Для локальной разработки нужны Python 3.15, FFmpeg с ffprobe и Deno для YouTube.
 
 ```bash
 python3.15 -m venv .venv
@@ -91,60 +123,15 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ruff check .
+bandit -q -r src
 ```
 
-On Windows, create the environment with `py -3.15 -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell. Tests use a dummy bot token and skip the local `.env` file.
+В Windows создайте окружение через `py -3.15 -m venv .venv` и активируйте его командой `.\.venv\Scripts\Activate.ps1`. Автотесты работают без локального `.env`.
 
-## Required Configuration
+### CI и релизы
 
-```env
-BOT_TOKEN=123456789:replace_me
-BOT_ADMIN_IDS=123456789
-```
+В pull request запускаются [проверки Python и контейнера](.github/workflows/ci.yml). После попадания изменений в `main` [Release](.github/workflows/release.yml) повторяет проверки, собирает Linux amd64 и arm64, публикует образы в GHCR и создаёт GitHub Release для проверенного коммита с автоматически собранными примечаниями.
 
-`BOT_ADMIN_IDS` is not a whitelist. Leave `TELEGRAM_USER_IDS` empty to allow everyone to use the bot.
+Версию определяют заголовки коммитов с последнего стабильного тега. Например, после `v1.4.2` заголовок `fix: …` даст `v1.4.3`, `feat: …` даст `v1.5.0`, а `feat!: …` даст `v2.0.0`. Для squash merge сохраняйте префикс в заголовке PR. Поддерживаются и ручные аннотированные теги `vX.Y.Z`. Образ получает теги полной версии, серии, основной версии и `latest`. Развёртывание на сервере выполняется отдельно.
 
-YouTube cards require `YOUTUBE_API_KEY`. YouTube browser downloads also require:
-
-```env
-WEB_BASE_URL=https://dropwire.example.com
-DOWNLOAD_TOKEN_SECRET=a-random-secret-with-at-least-32-characters
-```
-
-Put the web service behind HTTPS. Files are retained separately from link lifetime, so opening `/downloads` can issue a fresh signed link while the file still exists.
-
-Optional richer Spotify metadata:
-
-```env
-SPOTIFY_CLIENT_ID=...
-SPOTIFY_CLIENT_SECRET=...
-```
-
-Basic Spotify cards work without these credentials.
-
-## iPhone Downloads
-
-Video downloads are explicitly transcoded and verified before a link is sent:
-
-- MP4 container.
-- H.264 video.
-- AAC stereo audio.
-- `yuv420p` pixel format.
-- `faststart` metadata placement.
-- HTTP Range support for browser and native player seeking.
-
-Audio-only downloads use M4A/AAC. Spotify and SoundCloud content is not downloaded.
-
-## Supported Links
-
-- `https://x.com/user/status/123`
-- `https://twitter.com/user/status/123`
-- `https://youtu.be/VIDEO_ID`
-- `https://youtube.com/watch?v=VIDEO_ID`
-- `https://youtube.com/shorts/VIDEO_ID`
-- `https://open.spotify.com/track/ID`
-- `https://spotify.link/...`
-- `https://soundcloud.com/artist/track`
-- `https://on.soundcloud.com/...`
-
-See [Security](.github/SECURITY.md) and [Testing](docs/TESTING.md) before exposing the service publicly.
+[Проверки и диагностика](docs/TESTING.md) · [Аудит](docs/AUDIT-2026-12-29.md) · [Планы](docs/ROADMAP.md) · [MIT](LICENSE)

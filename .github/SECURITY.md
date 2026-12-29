@@ -40,4 +40,4 @@ Tokens and API credentials remain deployment-level environment variables. Bot me
 
 ## Reporting
 
-Do not publish BOT_TOKEN values, signed download links or database files in an issue. Reproduce with redacted logs and include the provider, link shape and relevant timestamp.
+Please use [private vulnerability reporting](https://github.com/VFPixDev/Dropwire/security/advisories/new) for security issues. Do not publish BOT_TOKEN values, signed download links or database files in an issue. Reproduce with redacted logs and include the provider, link shape and relevant timestamp.

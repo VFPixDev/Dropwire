@@ -64,7 +64,7 @@ from src.services.database import Database
 from src.services.download_links import create_download_url
 from src.services.download_queue import DownloadQueue
 from src.services.menu_data import build_download_menu_data, build_provider_states
-from src.services.providers import PROVIDERS, toggle_provider
+from src.services.providers import PROVIDERS, is_provider_enabled, toggle_provider
 from src.services.settings import (
     GLOBAL_OWNER_ID,
     SENDER_QUOTE_MODES,
@@ -98,9 +98,10 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer("Доступ к боту ограничен владельцем", show_alert=True)
         return
 
-    logger.info("Callback от юзера %s: %s", user_id, callback_data)
+    if _is_private(query) and callback_data != CB_INLINE_CACHE_BIND:
+        context.application.bot_data.get("pending_cache_bindings", set()).discard(user_id)
 
-    await query.answer()
+    logger.info("Callback от юзера %s: %s", user_id, callback_data)
 
     if callback_data == CALLBACK_MAIN_MENU:
         await show_main_menu(query, user_id)
@@ -183,6 +184,9 @@ async def handle_youtube_download_requested(
     if database is None:
         return
 
+    if not await is_provider_enabled(database, "youtube"):
+        await query.answer("YouTube временно отключён", show_alert=True)
+        return
     user = await database.get_user(user_id)
     if user is None:
         await query.answer("Сначала откройте бота в ЛС и нажмите /start", show_alert=True)
@@ -214,11 +218,14 @@ async def handle_youtube_download_requested(
         return
 
     try:
+        await query.answer("Подбираю качество для отправки в ЛС")
         options = await downloader.get_available_format_options(f"https://www.youtube.com/watch?v={video_id}")
     except Exception:
         logger.exception("Не удалось получить форматы video_id=%s", video_id)
         await database.update_download_request(request_id, status="failed")
-        await query.answer("Не удалось получить форматы", show_alert=True)
+        await context.bot.send_message(
+            chat_id=user_id, text="Не удалось получить форматы. Проверьте доступность видео."
+        )
         return
 
     try:
@@ -229,10 +236,7 @@ async def handle_youtube_download_requested(
         )
     except TelegramError:
         await database.update_download_request(request_id, status="failed")
-        await query.answer("Сначала откройте бота в ЛС и нажмите /start", show_alert=True)
-        return
-
-    await query.answer("Отправил выбор качества в ЛС")
+        logger.warning("Cannot send download options to user_id=%s", user_id)
 
 
 async def handle_youtube_download_cancel(
@@ -293,6 +297,9 @@ async def handle_youtube_quality_selected(
         await query.answer("Этот запрос уже завершён", show_alert=True)
         return
 
+    if not config.WEB_BASE_URL or not await is_provider_enabled(database, "youtube"):
+        await query.answer("Загрузка временно недоступна", show_alert=True)
+        return
     queue = _get_download_queue(context)
     downloader = _get_downloader(context)
     if queue is None or downloader is None:
@@ -305,12 +312,12 @@ async def handle_youtube_quality_selected(
 
     video_id = str(request["video_id"])
     try:
+        await query.answer()
         duration_seconds = await downloader.get_duration_seconds(video_id)
     except Exception:
         logger.exception("Не удалось проверить длительность video_id=%s", video_id)
         await database.update_download_request(request_id, status="failed")
         await query.message.edit_text("Не удалось проверить параметры видео.")
-        await query.answer()
         return
 
     if duration_seconds > config.MAX_VIDEO_DURATION_MINUTES * 60:
@@ -318,7 +325,6 @@ async def handle_youtube_quality_selected(
         await query.message.edit_text(
             f"Видео слишком длинное. Максимальная длительность — {config.MAX_VIDEO_DURATION_MINUTES} минут."
         )
-        await query.answer()
         return
 
     progress = MessageProgress(context, query.message.chat.id, query.message.message_id)
@@ -396,10 +402,7 @@ async def handle_youtube_quality_selected(
         await database.update_download_request(request_id, status="failed")
         await progress.set_text("Очередь загрузок заполнена. Повторите запрос позже.", force=True)
         return
-    if started:
-        await query.answer("Загрузка запущена")
-    else:
-        await query.answer()
+    if not started:
         await progress.set_text(f"Все слоты заняты. Задача поставлена в очередь: позиция #{position}.", force=True)
 
     try:
@@ -573,6 +576,7 @@ async def show_groups(
         await query.answer("Список групп доступен только в ЛС с ботом", show_alert=True)
         return
 
+    await query.answer()
     database = _get_database(context)
     groups = await _manageable_groups_for_user(context, database, user_id) if database is not None else []
     page = 0
@@ -872,6 +876,13 @@ async def _ensure_translate_write_allowed(
     scope: str,
     owner_id: int,
 ) -> bool:
+    if (
+        scope not in {"global", "dm", "group"}
+        or (scope == "global" and owner_id != GLOBAL_OWNER_ID)
+        or (scope == "group" and owner_id >= 0)
+    ):
+        await query.answer("Некорректный профиль перевода", show_alert=True)
+        return False
     if scope == "global" and not is_admin(user_id):
         await query.answer("Глобальный перевод доступен только администратору", show_alert=True)
         return False

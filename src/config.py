@@ -118,7 +118,6 @@ class Config:
     RATE_LIMIT_CHAT_BURST: int = 5
     MAX_CONCURRENT_UPDATES: int = 8
     REPLY_TO_MESSAGE: bool = True
-    CAPTION_ABOVE_MEDIA: bool = True
     DUMP_TWEET_HTML: bool = False
     RETRY_MAX_ATTEMPTS: int = 3
     RETRY_WAIT_MIN: float = 0.5
@@ -141,10 +140,8 @@ class Config:
     MAX_ACTIVE_DOWNLOADS_PER_USER: int = 3
     MAX_LINKS_PER_MESSAGE: int = 5
     PROVIDER_RESPONSE_MAX_KB: int = 512
-    TELEGRAM_CONNECT_TIMEOUT: float = 15.0
     TELEGRAM_READ_TIMEOUT: float = 30.0
     TELEGRAM_WRITE_TIMEOUT: float = 60.0
-    TELEGRAM_POOL_TIMEOUT: float = 15.0
     INCLUDE_SENDER_QUOTE: bool = True
     SENDER_QUOTE_MODE: str = "name"
 
@@ -200,10 +197,8 @@ class Config:
             MAX_ACTIVE_DOWNLOADS_PER_USER=_parse_int("MAX_ACTIVE_DOWNLOADS_PER_USER", 3, min_value=1),
             MAX_LINKS_PER_MESSAGE=_parse_int("MAX_LINKS_PER_MESSAGE", 5, min_value=1),
             PROVIDER_RESPONSE_MAX_KB=_parse_int("PROVIDER_RESPONSE_MAX_KB", 512, min_value=16),
-            TELEGRAM_CONNECT_TIMEOUT=_parse_float("TELEGRAM_CONNECT_TIMEOUT", 15.0, min_value=1.0),
             TELEGRAM_READ_TIMEOUT=_parse_float("TELEGRAM_READ_TIMEOUT", 30.0, min_value=1.0),
             TELEGRAM_WRITE_TIMEOUT=_parse_float("TELEGRAM_WRITE_TIMEOUT", 60.0, min_value=1.0),
-            TELEGRAM_POOL_TIMEOUT=_parse_float("TELEGRAM_POOL_TIMEOUT", 15.0, min_value=1.0),
         )
 
 

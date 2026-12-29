@@ -244,19 +244,16 @@ async def _prepare_direct_media(items: list[MediaItem], *, upload_photos: bool =
         if upload_photos or item.type in {"video", "animation"}:
             try:
                 content = await download_media(media_url, max_bytes=min(config.MAX_MEDIA_MB, 50) * 1024 * 1024)
+                if content is not None and upload_photos:
+                    content, metadata = await prepare_upload(content, item.type)
+                    if metadata is not None:
+                        item = replace(item, width=metadata.width, height=metadata.height, duration=metadata.duration)
             except Exception:
                 logger.warning("Media preparation failed", exc_info=True)
                 content = None
             if content is None:
                 prepared.append(None)
                 continue
-            if upload_photos:
-                content, metadata = await prepare_upload(content, item.type)
-                if content is None:
-                    prepared.append(None)
-                    continue
-                if metadata is not None:
-                    item = replace(item, width=metadata.width, height=metadata.height, duration=metadata.duration)
             extension = "jpg" if item.type == "photo" else "mp4"
             media_source = BufferedInputFile(content, filename=f"twitter_{index}.{extension}")
         prepared.append(PreparedMedia(item.type, _direct_input_media(item, media_source)))

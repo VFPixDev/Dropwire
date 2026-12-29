@@ -16,7 +16,7 @@ async def fetch_soundcloud_card(url: str) -> MediaCard:
     author = oembed.author_name
     author_handle = _author_handle(oembed.author_url) or author
     title = _strip_author_suffix(oembed.title, author)
-    media_type = _soundcloud_media_type(parsed.path)
+    media_type = "audio" if parsed.hostname in {"on.soundcloud.com", "snd.sc"} else _soundcloud_media_type(parsed.path)
 
     return MediaCard(
         source="soundcloud",
@@ -25,6 +25,7 @@ async def fetch_soundcloud_card(url: str) -> MediaCard:
         title=title,
         author_name=author,
         author_handle=author_handle,
+        author_url=oembed.author_url,
         thumbnail_url=oembed.thumbnail_url,
         buttons=[Button(text="▶ Открыть в SoundCloud", url=url)],
         hashtags=build_hashtags("soundcloud", media_type, author_handle),
