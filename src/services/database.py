@@ -123,6 +123,10 @@ class Database:
                 FOREIGN KEY(delivery_id) REFERENCES deliveries(id) ON DELETE CASCADE
             );
 
+            CREATE INDEX IF NOT EXISTS idx_download_requests_status_updated
+                ON download_requests(status, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_deliveries_created
+                ON deliveries(created_at);
             CREATE INDEX IF NOT EXISTS idx_download_requests_user_status
                 ON download_requests(telegram_id, status);
             CREATE INDEX IF NOT EXISTS idx_downloads_request
@@ -278,6 +282,12 @@ class Database:
             (source_url, media_type, file_id, file_unique_id, width, height, duration, _utc_now()),
         )
         await self.conn.commit()
+
+    async def prune_media_cache(self, max_age_days: int = 30) -> int:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, max_age_days))).isoformat()
+        cursor = await self.conn.execute("DELETE FROM media_cache WHERE cached_at < ?", (cutoff,))
+        await self.conn.commit()
+        return max(cursor.rowcount, 0)
 
     async def delete_cached_media(self, source_urls: list[str]) -> None:
         if not source_urls:

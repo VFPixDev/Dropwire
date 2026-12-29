@@ -3,6 +3,7 @@ import os
 
 import httpx
 
+from src.providers.clips import fetch_clip_card
 from src.providers.soundcloud import fetch_soundcloud_card
 from src.providers.spotify import fetch_spotify_card
 from src.providers.youtube import fetch_youtube_card
@@ -10,6 +11,9 @@ from src.twitter.loader import fetch_complete_tweet
 
 TWITTER_URL = "https://x.com/Magicpika1/status/2077299922492395991"
 YOUTUBE_URL = "https://youtu.be/dQw4w9WgXcQ"
+SHORTS_URL = "https://www.youtube.com/shorts/jNQXAC9IVRw"
+TIKTOK_URL = "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+REEL_URL = "https://www.instagram.com/reel/Chunk8-jurw/"
 SPOTIFY_URL = "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl"
 SOUNDCLOUD_URL = "https://soundcloud.com/forss/flickermood"
 
@@ -69,6 +73,9 @@ async def main() -> int:
         _check_twitter(),
         _check_twitter_translation(),
         _check_card("youtube", fetch_youtube_card, YOUTUBE_URL),
+        _check_card("shorts", fetch_youtube_card, SHORTS_URL),
+        _check_card("tiktok", fetch_clip_card, TIKTOK_URL),
+        _check_card("reels", fetch_clip_card, REEL_URL),
         _check_card("spotify", fetch_spotify_card, SPOTIFY_URL),
         _check_card("soundcloud", fetch_soundcloud_card, SOUNDCLOUD_URL),
     )

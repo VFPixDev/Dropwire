@@ -1,31 +1,14 @@
-# Dropwire Release Status
+# Что улучшать дальше
 
-## Ready
+Порядок отражает ожидаемую пользу для одного запущенного экземпляра Dropwire. Выполненные работы собраны в [аудите](AUDIT-2026-12-29.md).
 
-- Twitter/X, YouTube, Spotify and SoundCloud cards.
-- Aiogram runtime with Telegram Rich Messages.
-- Twitter inline collages, GIF animations, quoted posts and replies with reusable Telegram file identifiers obtained through a transient technical cache channel.
-- YouTube Rich Message cards with full-size artwork, linked channel, publication date, compact statistics and one-row actions.
-- Group `/del` ownership and administrator checks for removing complete generated cards.
-- Owner-only global settings, administrator-managed group settings and per-user translation in groups.
-- Owner panel and provider switches.
-- Group management for bot adders and current Telegram administrators.
-- YouTube quality selection, queue, progress, history and signed browser links.
-- Verified iPhone-compatible MP4/H.264/AAC output and M4A audio.
-- Scheduled file cleanup, request limits and duplicate-request protection.
-- Docker hardening, web healthcheck and security headers.
-- Automated tests, live provider smoke tests and dependency vulnerability audit.
+| Приоритет | Изменение | Как проверить результат |
+|---|---|---|
+| 1 | В панели владельца показывать задержку по источникам, долю статей без вложений, очередь и свободное место | По одной странице видно, у какого сервиса выросли задержки или число отказов. Метрики не содержат URL и Telegram ID |
+| 2 | Ввести общий бюджет диска для загрузок и проверять свободное место до запуска FFmpeg | При заполненном диске бот предлагает повторить позже, сохраняет готовые файлы и продолжает отправлять статьи |
+| 3 | Показывать оставшееся время хранения файла и добавить «Удалить сейчас» в личном кабинете | После удаления ссылка недействительна. Удалять файл может только заказчик |
+| 4 | Добавить личные закладки с поиском по автору и источнику | Пользователь выбирает статьи сам, может выгрузить и очистить свой список |
+| 5 | Добавить выбор источников для каждой группы | Администратор группы может сузить список, глобальный запрет владельца остаётся в силе |
+| 6 | При росте нагрузки отделить обработку медиа от polling и сохранять очередь заданий | После перезапуска ожидающие задания возобновляются без повторной выдачи файла |
 
-## Deployment Tasks
-
-- Set a public HTTPS `WEB_BASE_URL` to enable download buttons for phones outside the Docker host.
-- Set a dedicated `DOWNLOAD_TOKEN_SECRET` instead of relying on the BOT_TOKEN fallback.
-- Optionally add Spotify API credentials for richer metadata.
-- Run the Telegram acceptance checklist in `TESTING.md` after deployment.
-
-## Future, Not Release Blocking
-
-- Persistent distributed download queue for multi-host deployments.
-- Object storage for large installations.
-- Metrics export for Prometheus/OpenTelemetry.
-- Localization of bot menu copy beyond Russian.
+До перехода на несколько процессов важно измерить задержки, нагрузку CPU и время ожидания в очереди. Текущая очередь живёт в памяти, а при старте незавершённые заявки помечаются неудачными.

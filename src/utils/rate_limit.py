@@ -12,7 +12,7 @@ class RateLimiter:
     def check_user_limit(self, user_id: int) -> bool:
         """Проверяет, может ли пользователь сделать запрос"""
         now = time.monotonic()
-        last_request = self.user_timestamps.get(user_id, 0)
+        last_request = self.user_timestamps.get(user_id, float("-inf"))
 
         if now - last_request < config.RATE_LIMIT_SECONDS:
             return False
@@ -27,7 +27,7 @@ class RateLimiter:
     def is_allowed(self, user_id: int, chat_id: int) -> bool:
         """Проверяет оба лимита"""
         now = time.monotonic()
-        user_limited = now - self.user_timestamps.get(user_id, 0) < config.RATE_LIMIT_SECONDS
+        user_limited = now - self.user_timestamps.get(user_id, float("-inf")) < config.RATE_LIMIT_SECONDS
         if user_limited:
             return False
         if not self._consume_chat_slot(chat_id, now):
@@ -49,7 +49,7 @@ class RateLimiter:
 
     def retry_after(self, user_id: int, chat_id: int, now: float | None = None) -> float:
         now = time.monotonic() if now is None else now
-        user_wait = max(config.RATE_LIMIT_SECONDS - (now - self.user_timestamps.get(user_id, 0)), 0.0)
+        user_wait = max(config.RATE_LIMIT_SECONDS - (now - self.user_timestamps.get(user_id, float("-inf"))), 0.0)
 
         chat_wait = 0.0
         window = config.RATE_LIMIT_CHAT_SECONDS

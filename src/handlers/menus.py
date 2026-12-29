@@ -62,7 +62,7 @@ CB_TRANSLATE_SET = "tr:set:"
 def get_main_menu_text() -> str:
     return f"""<b>👋 Привет! Я {escape(config.APP_NAME)}.</b>
 
-Отправьте ссылку из Twitter/X, YouTube, Spotify или SoundCloud, и я оформлю ее в удобную карточку.
+Отправьте ссылку из Twitter/X, YouTube или Shorts, TikTok, Instagram Reels, Spotify или SoundCloud. Я оформлю её как статью.
 
 Настройки групп и перевод доступны в меню.
 
@@ -92,8 +92,14 @@ def get_help_text() -> str:
 • https://twitter.com/username/status/123
 • https://youtu.be/VIDEO_ID
 • https://youtube.com/watch?v=VIDEO_ID
+• https://youtube.com/shorts/VIDEO_ID
+• https://www.tiktok.com/@user/video/123
+• https://vm.tiktok.com/CODE/
+• https://www.instagram.com/reel/SHORTCODE/
 • https://open.spotify.com/track/ID
 • https://soundcloud.com/artist/track
+
+Для TikTok и Reels нужны публичные ролики. Если видео недоступно в Telegram, откройте оригинал по кнопке.
 
 <b>Inline-режим:</b>
 Введите в любом чате <code>@dropwire_bot ссылка</code>, выберите результат, и карточка появится в этом чате.
@@ -209,7 +215,10 @@ def get_inline_cache_keyboard(cache_chat_id: int | None, pending: bool = False) 
         rows.append([InlineKeyboardButton("🔗 Подключить канал", callback_data=CB_INLINE_CACHE_BIND)])
         if cache_chat_id is not None:
             rows.append([InlineKeyboardButton("❌ Отключить", callback_data=CB_INLINE_CACHE_DISABLE)])
-    rows.append([InlineKeyboardButton("⬅️ Назад", callback_data=CB_SETTINGS_GLOBAL)])
+    if pending:
+        rows.append([InlineKeyboardButton("Отменить привязку", callback_data=CB_INLINE_CACHE)])
+    else:
+        rows.append([InlineKeyboardButton("⬅️ Назад", callback_data=CB_SETTINGS_GLOBAL)])
     return InlineKeyboardMarkup(rows)
 
 

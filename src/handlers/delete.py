@@ -9,7 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
 from src.services.database import Database
-from src.services.settings import is_admin
+from src.services.settings import is_admin, is_user_allowed
 from src.telegram_runtime import ApplicationState, BotAdapter
 
 logger = logging.getLogger(__name__)
@@ -19,6 +19,8 @@ ADMIN_STATUSES = {"administrator", "creator", "owner"}
 
 async def delete_card(message: Message, bot: BotAdapter, application: ApplicationState) -> None:
     if message.chat.type not in GROUP_TYPES or message.from_user is None:
+        return
+    if not is_user_allowed(message.from_user.id):
         return
     if message.reply_to_message is None:
         await message.answer("Ответьте командой /del на карточку Dropwire.")

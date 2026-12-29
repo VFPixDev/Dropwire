@@ -72,7 +72,6 @@ def test_group_twitter_collage_is_one_rich_message_with_button_and_delivery(tmp_
                 reply_in_groups=True,
                 remove_message_in_groups=False,
                 reply_to_message=True,
-                caption_above_media=True,
                 enable_hashtags=False,
                 include_sender_quote=False,
                 sender_quote_mode="name",

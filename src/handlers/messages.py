@@ -3,28 +3,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from html import escape
 from typing import Optional
 from weakref import WeakValueDictionary
 
-from aiogram.enums import ParseMode
 from aiogram.types import ReplyParameters
 
-from src.telegram_runtime import BadRequest, ContextTypes, NetworkError, TelegramError, TimedOut, Update
+from src.telegram_runtime import BadRequest, ContextTypes, NetworkError, TelegramError, Update
 from src.telegram_ui import InlineKeyboardButton, InlineKeyboardMarkup
 from src.config import config
 from src.providers.link_router import LinkMatch, find_supported_links
-from src.providers.youtube import fetch_youtube_card
-from src.providers.spotify import fetch_spotify_card
-from src.providers.soundcloud import fetch_soundcloud_card
+from src.providers.cards import fetch_media_card
+from src.providers.clips import tiktok_upload
+from src.models.media_card import MediaCard
 from src.rendering.hashtags import build_hashtags, render_hashtags
-from src.rendering.telegram_cards import build_card_keyboard, format_card_text
+from src.rendering.telegram_cards import build_card_keyboard
 from src.rendering.twitter_rich import build_twitter_rich_message
-from src.rendering.youtube_rich import build_youtube_rich_message
+from src.rendering.media_rich import attachments, build_article
 from src.twitter.normalize import normalize_url, extract_tweet_id, extract_username
 from src.twitter.loader import fetch_complete_tweet
 from src.services.database import Database
-from src.services.media_cache import remember_sent_rich_media
+from src.services.media_cache import remember_card_media, remember_sent_rich_media
 from src.services.settings import (
     EffectiveSettings,
     get_effective_settings,
@@ -32,7 +30,7 @@ from src.services.settings import (
     is_user_allowed,
     remember_group,
 )
-from src.services.providers import is_provider_enabled
+from src.services.providers import PROVIDERS, is_provider_enabled
 from src.utils.sender_quote import format_sender_quote
 from src.utils.rate_limit import rate_limiter
 
@@ -60,9 +58,9 @@ def get_reply_parameters(update: Update, settings: Optional[EffectiveSettings] =
     return ReplyParameters(message_id=message_id, allow_sending_without_reply=True) if message_id else None
 
 
-def get_tweet_url_keyboard(tweet_url: str) -> InlineKeyboardMarkup:
-    """Создает клавиатуру с кнопкой ссылки на оригинальный твит"""
-    keyboard = [[InlineKeyboardButton("🔗 Открыть оригинал", url=tweet_url)]]
+def original_link_keyboard(url: str) -> InlineKeyboardMarkup:
+    """Создает клавиатуру с кнопкой ссылки на оригинал"""
+    keyboard = [[InlineKeyboardButton("🔗 Открыть оригинал", url=url)]]
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -80,16 +78,6 @@ def build_sender_quote_prefix(
     if not include_quote or update.effective_user is None:
         return ""
     return format_sender_quote(update.effective_user, user_comment, quote_mode)
-
-
-def prepend_sender_quote(
-    text: str,
-    update: Update,
-    user_comment: Optional[str] = None,
-    settings: Optional[EffectiveSettings] = None,
-) -> str:
-    quote = build_sender_quote_prefix(update, user_comment, settings)
-    return f"{quote}\n\n{text}" if quote else text
 
 
 async def send_text_message(
@@ -152,15 +140,21 @@ async def _try_send_rich_tweet_card(
 
     sender_quote = build_sender_quote_prefix(update, user_comment, settings)
     reply_parameters = get_reply_parameters(update, settings)
+    media_deadline = asyncio.get_running_loop().time() + 60
     for mode in ("auto", "upload", "none"):
-        rich = await build_twitter_rich_message(
-            context.bot,
-            database,
-            tweet,
-            sender_quote=sender_quote,
-            hashtags=hashtags,
-            media_mode=mode,
-        )
+        try:
+            async with asyncio.timeout_at(media_deadline if mode != "none" else None):
+                rich = await build_twitter_rich_message(
+                    context.bot,
+                    database,
+                    tweet,
+                    sender_quote=sender_quote,
+                    hashtags=hashtags,
+                    media_mode=mode,
+                )
+        except TimeoutError:
+            logger.info("Twitter media timed out in mode %s", mode)
+            continue
         if rich is None:
             continue
         try:
@@ -169,7 +163,7 @@ async def _try_send_rich_tweet_card(
                 rich_message=rich.message,
                 message_thread_id=thread_id,
                 reply_parameters=reply_parameters,
-                reply_markup=get_tweet_url_keyboard(tweet.url),
+                reply_markup=original_link_keyboard(tweet.url),
                 **telegram_timeout_kwargs(),
             )
         except BadRequest as exc:
@@ -197,51 +191,6 @@ async def _try_send_rich_tweet_card(
                 logger.warning("Не удалось сохранить Telegram file_id из Rich Message", exc_info=True)
         return sent
     return None
-
-
-async def _try_send_rich_youtube_card(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    card,
-    thread_id: int | None,
-    settings: EffectiveSettings | None,
-    user_comment: str | None,
-):
-    database_value = context.application.bot_data.get("database")
-    database = database_value if isinstance(database_value, Database) else None
-    if update.effective_chat is None:
-        return None
-
-    sender_quote = build_sender_quote_prefix(update, user_comment, settings)
-    hashtags = render_hashtags(card.hashtags)
-    rich = await build_youtube_rich_message(
-        context.bot,
-        database,
-        card,
-        sender_quote=sender_quote,
-        hashtags=hashtags,
-    )
-    if rich is None:
-        return None
-
-    reply_parameters = get_reply_parameters(update, settings)
-    try:
-        sent = await context.bot.send_rich_message(
-            chat_id=update.effective_chat.id,
-            rich_message=rich.message,
-            message_thread_id=thread_id,
-            reply_parameters=reply_parameters,
-            reply_markup=build_card_keyboard(card),
-            **telegram_timeout_kwargs(),
-        )
-    except BadRequest as exc:
-        logger.info("Telegram отклонил YouTube Rich Message, используется fallback: %s", exc)
-        if database is not None and rich.cache_urls:
-            await database.delete_cached_media(list(rich.cache_urls))
-        return None
-
-    await _record_delivery(update, context, sent)
-    return sent
 
 
 def should_reply_in_chat(update: Update, settings: EffectiveSettings) -> bool:
@@ -297,7 +246,7 @@ async def send_tweet_card(
         sent = await _try_send_rich_tweet_card(update, context, tweet, thread_id, settings, user_comment, hashtags)
         if sent is not None:
             return True
-    except (TimedOut, NetworkError) as exc:
+    except NetworkError as exc:
         # Telegram may already have accepted the message. Do not duplicate it.
         logger.warning("Ambiguous Twitter delivery; no retry: %s", exc)
         return False
@@ -308,7 +257,7 @@ async def send_tweet_card(
         context,
         "⚠️ Не удалось отправить карточку. Публикация доступна по кнопке ниже.",
         thread_id=thread_id,
-        reply_markup=get_tweet_url_keyboard(tweet.url),
+        reply_markup=original_link_keyboard(tweet.url),
         settings=settings,
     )
     await _record_delivery(update, context, sent)
@@ -348,7 +297,8 @@ async def process_tweet_url(
     logger.info(f"Обработка твита: {tweet_id} (язык: {lang_code or 'нет'})")
 
     try:
-        tweet = await fetch_complete_tweet(normalized_url, tweet_id, username, lang_code)
+        async with asyncio.timeout(60):
+            tweet = await fetch_complete_tweet(normalized_url, tweet_id, username, lang_code)
     except Exception:
         logger.exception("Tweet fetch failed tweet_id=%s", tweet_id)
         tweet = None
@@ -358,7 +308,7 @@ async def process_tweet_url(
             update,
             context,
             "❌ Не удалось получить публикацию. Откройте оригинал по кнопке ниже.",
-            reply_markup=get_tweet_url_keyboard(normalized_url),
+            reply_markup=original_link_keyboard(normalized_url),
             thread_id=thread_id,
             settings=settings,
         )
@@ -377,7 +327,7 @@ async def process_tweet_url(
             update,
             context,
             "❌ Не удалось отправить карточку твита.",
-            reply_markup=get_tweet_url_keyboard(normalized_url),
+            reply_markup=original_link_keyboard(normalized_url),
             thread_id=thread_id,
             settings=settings,
         )
@@ -387,158 +337,90 @@ async def process_tweet_url(
 async def send_media_card(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
-    card,
-    thread_id: Optional[int] = None,
-    user_comment: Optional[str] = None,
-    settings: Optional[EffectiveSettings] = None,
+    card: MediaCard,
+    thread_id: int | None,
+    settings: EffectiveSettings | None,
+    user_comment: str | None,
 ):
-    """Sends a generic provider card."""
     if update.effective_chat is None:
-        logger.warning("Не удалось отправить карточку: нет effective_chat")
-        return
-
-    text = prepend_sender_quote(format_card_text(card), update, user_comment, settings)
-    keyboard = build_card_keyboard(card)
-    reply_parameters = get_reply_parameters(update, settings)
-    caption_above_media = settings.caption_above_media if settings else config.CAPTION_ABOVE_MEDIA
-
-    if card.thumbnail_url:
+        return None
+    database = context.application.bot_data.get("database")
+    quote = build_sender_quote_prefix(update, user_comment, settings)
+    tags = render_hashtags(card.hashtags) if (settings.enable_hashtags if settings else config.ENABLE_HASHTAGS) else ""
+    for item in [*attachments(card), None]:
+        video = None
+        if item and item.kind == "video" and card.source == "tiktok":
+            cached = None
+            if isinstance(database, Database):
+                try:
+                    cached = await database.get_cached_media(item.key)
+                except Exception:
+                    logger.warning("Cannot read video cache", exc_info=True)
+            video = cached["file_id"] if cached else await tiktok_upload(card.original_url)
+            if video is None:
+                continue
         try:
-            sent = await context.bot.send_photo(
+            sent = await context.bot.send_rich_message(
                 chat_id=update.effective_chat.id,
-                photo=card.thumbnail_url,
-                caption=text,
-                parse_mode=ParseMode.HTML,
+                rich_message=build_article(card, item, quote, tags, video=video),
                 message_thread_id=thread_id,
-                reply_parameters=reply_parameters,
-                show_caption_above_media=caption_above_media,
-                reply_markup=keyboard,
+                reply_parameters=get_reply_parameters(update, settings),
+                reply_markup=build_card_keyboard(card),
                 **telegram_timeout_kwargs(),
             )
-            await _record_delivery(update, context, sent)
-        except TimedOut, NetworkError:
-            raise
-        except TelegramError as exc:
-            logger.warning("Telegram отклонил превью %s, отправляется текстовая карточка: %s", card.source, exc)
-            sent = await send_text_message(
-                update,
-                context,
-                text,
-                thread_id=thread_id,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-                reply_markup=keyboard,
-                settings=settings,
-            )
-            await _record_delivery(update, context, sent)
-        return
-
-    sent = await send_text_message(
-        update,
-        context,
-        text,
-        thread_id=thread_id,
-        parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
-        reply_markup=keyboard,
-        settings=settings,
-    )
-    await _record_delivery(update, context, sent)
+        except BadRequest:
+            if item is None:
+                raise
+            if isinstance(video, str):
+                try:
+                    await database.delete_cached_media([item.key])
+                except Exception:
+                    logger.warning("Could not invalidate video cache", exc_info=True)
+            logger.info("Telegram rejected %s attachment for %s", item.kind, card.source)
+            continue
+        await _record_delivery(update, context, sent)
+        if item and isinstance(database, Database) and getattr(sent, "rich_message", None):
+            try:
+                await remember_card_media(database, item.key, item.kind, sent.rich_message)
+            except Exception:
+                logger.warning("Could not cache delivered article media", exc_info=True)
+        return sent
+    return None
 
 
-async def process_youtube_url(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    original_url: str,
-    thread_id: Optional[int] = None,
-    user_comment: Optional[str] = None,
-    settings: Optional[EffectiveSettings] = None,
-):
-    """Processes one YouTube link."""
-    try:
-        card = await fetch_youtube_card(original_url)
-    except ValueError as exc:
-        await send_text_message(update, context, f"❌ {escape(str(exc))}", thread_id=thread_id, settings=settings)
-        return False
-    except RuntimeError as exc:
-        await send_text_message(update, context, f"❌ {escape(str(exc))}", thread_id=thread_id, settings=settings)
-        return False
-    except Exception:
-        logger.exception("Ошибка обработки YouTube URL: %s", original_url)
-        await send_text_message(
-            update,
-            context,
-            "❌ Не удалось получить информацию о YouTube-видео.",
-            thread_id=thread_id,
-            settings=settings,
-        )
-        return False
-
-    if settings is not None and not settings.enable_hashtags:
-        card.hashtags = []
-    try:
-        rich_sent = await _try_send_rich_youtube_card(
-            update,
-            context,
-            card,
-            thread_id,
-            settings,
-            user_comment,
-        )
-        if rich_sent is not None:
-            return True
-        await send_media_card(update, context, card, thread_id=thread_id, user_comment=user_comment, settings=settings)
-    except (TimedOut, NetworkError) as exc:
-        logger.warning("Неоднозначный сетевой результат при отправке YouTube-карточки; повтор не выполняется: %s", exc)
-        return False
-    except TelegramError as exc:
-        logger.warning("Telegram отклонил YouTube-карточку: %s", exc)
-        await send_text_message(
-            update,
-            context,
-            "❌ Telegram не смог отправить карточку YouTube.",
-            thread_id=thread_id,
-            settings=settings,
-        )
-        return False
-    return True
-
-
-async def process_oembed_source(
+async def process_media_url(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     link: LinkMatch,
-    thread_id: Optional[int],
-    user_comment: Optional[str] = None,
-    settings: Optional[EffectiveSettings] = None,
-):
-    source_name = "Spotify" if link.source == "spotify" else "SoundCloud"
+    thread_id: int | None,
+    user_comment: str | None,
+    settings: EffectiveSettings,
+) -> bool:
+    name = PROVIDERS[link.source]
     try:
-        card = await (fetch_spotify_card(link.url) if link.source == "spotify" else fetch_soundcloud_card(link.url))
-        if settings is not None and not settings.enable_hashtags:
-            card.hashtags = []
-        await send_media_card(update, context, card, thread_id=thread_id, user_comment=user_comment, settings=settings)
-        return True
-    except (TimedOut, NetworkError) as exc:
-        logger.warning("Неоднозначный сетевой результат при отправке %s-карточки: %s", source_name, exc)
+        async with asyncio.timeout(35):
+            card = await fetch_media_card(link)
+        return await send_media_card(update, context, card, thread_id, settings, user_comment) is not None
+    except NetworkError:
+        logger.warning("Ambiguous %s delivery, skipping retry", name)
         return False
+    except TelegramError:
+        error = f"Telegram не смог отправить статью {name}."
     except (ValueError, RuntimeError) as exc:
-        logger.info("Не удалось получить %s-карточку: %s", source_name, exc)
-        await send_text_message(update, context, f"❌ {escape(str(exc))}", thread_id=thread_id, settings=settings)
-        return False
-    except TelegramError as exc:
-        logger.warning("Telegram отклонил %s-карточку: %s", source_name, exc)
-        return False
+        logger.info("Metadata unavailable for %s (%s)", name, type(exc).__name__)
+        error = f"Не удалось получить данные {name}. Проверьте доступность ссылки."
     except Exception:
-        logger.exception("Ошибка обработки %s URL", source_name)
-        await send_text_message(
-            update,
-            context,
-            f"❌ Не удалось получить информацию из {source_name}.",
-            thread_id=thread_id,
-            settings=settings,
-        )
-        return False
+        logger.exception("Could not prepare %s article", name)
+        error = f"Не удалось получить данные {name}."
+    await send_text_message(
+        update,
+        context,
+        f"❌ {error}",
+        thread_id=thread_id,
+        settings=settings,
+        reply_markup=original_link_keyboard(link.url),
+    )
+    return False
 
 
 async def _send_processing_notice(
@@ -603,15 +485,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.warning(f"Пользователь {user_id} не в whitelist")
         return
 
-    database = context.application.bot_data.get("database")
-    database = database if isinstance(database, Database) else None
-    await remember_group(database, update)
-    settings = await get_effective_settings(database, update)
-
-    # Проверка нужно ли отвечать
-    if not should_reply_in_chat(update, settings):
-        return
-
     # Ищем поддерживаемые ссылки
     message_text = update.message.text or getattr(update.message, "caption", None) or ""
     entities = (
@@ -629,6 +502,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     links = find_supported_links(message_text, text_links=text_links)
 
     if not links:
+        return
+
+    database = context.application.bot_data.get("database")
+    database = database if isinstance(database, Database) else None
+    await remember_group(database, update)
+    settings = await get_effective_settings(database, update)
+
+    # Проверка нужно ли отвечать
+    if not should_reply_in_chat(update, settings):
         return
 
     chat_id = update.effective_chat.id
@@ -708,10 +590,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try:
                     if link.source == "twitter":
                         success = await process_tweet_url(update, context, link.url, thread_id, comment, settings)
-                    elif link.source == "youtube":
-                        success = await process_youtube_url(update, context, link.url, thread_id, comment, settings)
                     else:
-                        success = await process_oembed_source(update, context, link, thread_id, comment, settings)
+                        success = await process_media_url(update, context, link, thread_id, comment, settings)
                 except Exception:
                     logger.exception("Link processing failed source=%s", link.source)
                     success = False
@@ -721,7 +601,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         "❌ Не удалось обработать ссылку. Откройте оригинал по кнопке ниже.",
                         thread_id=thread_id,
                         settings=settings,
-                        reply_markup=get_tweet_url_keyboard(link.url),
+                        reply_markup=original_link_keyboard(link.url),
                     )
 
                 if success:

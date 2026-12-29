@@ -15,7 +15,7 @@ def _tweet_parts(url: str) -> tuple[str, str] | None:
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"} or parsed.hostname not in TWITTER_HOSTS:
             return None
-        if parsed.username or parsed.password or parsed.port not in {None, 80, 443}:
+        if parsed.username is not None or parsed.port not in {None, 80, 443}:
             return None
     except ValueError:
         return None

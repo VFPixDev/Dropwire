@@ -4,7 +4,9 @@ from src.services.settings import GLOBAL_OWNER_ID, db_to_bool
 
 PROVIDERS = {
     "twitter": "Twitter/X",
-    "youtube": "YouTube",
+    "youtube": "YouTube / Shorts",
+    "tiktok": "TikTok",
+    "instagram": "Instagram Reels",
     "spotify": "Spotify",
     "soundcloud": "SoundCloud",
 }
@@ -27,11 +29,9 @@ async def toggle_provider(database: Database, source: str) -> bool:
 def provider_capability(source: str) -> str:
     _validate_provider(source)
     if source == "youtube":
-        return (
-            "карточки + загрузка"
-            if config.YOUTUBE_API_KEY and config.WEB_BASE_URL
-            else ("только карточки" if config.YOUTUBE_API_KEY else "нет YOUTUBE_API_KEY")
-        )
+        return "статьи + загрузка" if config.WEB_BASE_URL else "статьи"
+    if source in {"instagram", "tiktok"}:
+        return "публичные ролики"
     if source == "spotify":
         if config.SPOTIFY_CLIENT_ID and config.SPOTIFY_CLIENT_SECRET:
             return "расширенные метаданные"

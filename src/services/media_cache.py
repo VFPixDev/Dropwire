@@ -11,6 +11,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 
 from src.services.database import Database
+from src.providers.media_urls import trusted_media_url
+from src.providers.clips import tiktok_upload
 from src.media.prepare import prepare_upload
 from src.config import config
 from src.services.settings import GLOBAL_OWNER_ID
@@ -42,11 +44,7 @@ async def cache_tweet_media(bot, database: Database, items: list[MediaItem]) -> 
     if not items:
         return []
 
-    raw_chat_id = await database.get_setting("global", GLOBAL_OWNER_ID, "inline_cache_chat_id")
-    try:
-        chat_id = int(raw_chat_id) if raw_chat_id else None
-    except ValueError:
-        chat_id = None
+    chat_id = await _cache_chat_id(database)
 
     results = await asyncio.shield(
         asyncio.gather(
@@ -63,11 +61,11 @@ async def cache_tweet_media(bot, database: Database, items: list[MediaItem]) -> 
     return cached
 
 
-async def cache_photo_media(bot, database: Database, source_url: str) -> CachedMedia | None:
-    """Upload a trusted external thumbnail and retain only its Telegram file_id."""
-    item = MediaItem(type="photo", url=source_url)
-    result = await asyncio.shield(_get_or_upload(bot, database, await _cache_chat_id(database), item))
-    return result
+async def cache_card_media(bot, database: Database, source: str, kind: str, url: str, key: str) -> CachedMedia | None:
+    if not trusted_media_url(source, url):
+        return None
+    item = MediaItem(type=kind, url=key)
+    return await _get_or_upload(bot, database, await _cache_chat_id(database), item, remote_url=url)
 
 
 async def _cache_chat_id(database: Database) -> int | None:
@@ -83,13 +81,14 @@ async def _get_or_upload(
     database: Database,
     chat_id: int | None,
     item: MediaItem,
+    remote_url: str | None = None,
 ) -> CachedMedia | None:
     key = (database, item.url)
     task = _cache_tasks.get(key)
     if task is None:
         if len(_cache_tasks) >= 128:
             return None
-        task = asyncio.create_task(_get_or_upload_once(bot, database, chat_id, item))
+        task = asyncio.create_task(_get_or_upload_once(bot, database, chat_id, item, remote_url))
         _cache_tasks[key] = task
 
         def finished(done):
@@ -108,14 +107,16 @@ async def shutdown_media_cache() -> None:
         await asyncio.sleep(0)
 
 
-async def _get_or_upload_once(bot, database: Database, chat_id: int | None, item: MediaItem) -> CachedMedia | None:
+async def _get_or_upload_once(
+    bot, database: Database, chat_id: int | None, item: MediaItem, remote_url: str | None
+) -> CachedMedia | None:
     existing = await database.get_cached_media(item.url)
     if existing is not None:
         return _from_row(existing)
     if chat_id is None:
         return None
 
-    media_url = _trusted_media_url(item)
+    media_url = remote_url or _trusted_media_url(item)
     if media_url is None:
         return None
 
@@ -134,6 +135,14 @@ async def _get_or_upload_once(bot, database: Database, chat_id: int | None, item
             if item.type == "photo":
                 message = await bot.send_photo(photo=media_url, **common)
                 telegram_file = message.photo[-1] if message.photo else None
+            elif remote_url:
+                video = media_url
+                if trusted_media_url("tiktok", media_url):
+                    video = await tiktok_upload(item.url.removeprefix("video:"))
+                    if video is None:
+                        return None
+                message = await bot.send_video(video=video, supports_streaming=True, **common)
+                telegram_file = message.video
             else:
                 content = await download_media(media_url, max_bytes=min(config.MAX_MEDIA_MB, 50) * 1024 * 1024)
                 if content is None:
@@ -212,21 +221,13 @@ def _trusted_media_url(item: MediaItem) -> str | None:
     if item.type in {"video", "animation"}:
         return get_trusted_twitter_mp4_url(item.url)
     parsed = urlparse(item.url)
-    return item.url if _is_trusted_cache_photo_url(parsed) else None
+    return item.url if _is_trusted_twitter_media_url(parsed) else None
 
 
-def _is_trusted_cache_photo_url(parsed) -> bool:
-    if _is_trusted_twitter_media_url(parsed):
-        return True
-    hostname = (parsed.hostname or "").lower().rstrip(".")
-    return (
-        parsed.scheme == "https"
-        and not parsed.username
-        and not parsed.password
-        and not parsed.fragment
-        and hostname in {"i.ytimg.com", "img.youtube.com"}
-        and parsed.path.startswith(("/vi/", "/vi_webp/"))
-    )
+async def remember_card_media(database: Database, key: str, kind: str, rich_message) -> None:
+    media = next(_iter_media_files(getattr(rich_message, "blocks", [])), None)
+    if media is not None:
+        await database.upsert_cached_media(key, kind, media.file_id)
 
 
 async def remember_sent_rich_media(database: Database, tweet: Tweet, rich_message) -> None:

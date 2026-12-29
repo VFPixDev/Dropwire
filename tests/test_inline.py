@@ -4,16 +4,14 @@ from types import SimpleNamespace
 
 from aiogram.types import (
     InlineQueryResultArticle,
-    InlineQueryResultPhoto,
+    InputRichMessageContent,
     User,
 )
 
 from src.handlers.inline import (
-    _build_result,
+    _build_inline_result,
     _build_status_result,
     _build_rich_twitter_result,
-    _prepend_sender_quote,
-    _url_only_keyboard,
 )
 from src.models.media_card import Button, MediaCard
 from src.providers.link_router import LinkMatch
@@ -27,7 +25,6 @@ def _settings(**overrides) -> EffectiveSettings:
         "reply_in_groups": True,
         "remove_message_in_groups": False,
         "reply_to_message": False,
-        "caption_above_media": True,
         "enable_hashtags": True,
         "include_sender_quote": True,
         "sender_quote_mode": "username",
@@ -36,7 +33,7 @@ def _settings(**overrides) -> EffectiveSettings:
     return EffectiveSettings(**values)
 
 
-def test_inline_photo_has_article_fallback_and_url_only_buttons():
+def test_inline_rich_article_preserves_sender_and_url_only_buttons(monkeypatch):
     link = LinkMatch("youtube", "https://youtu.be/dQw4w9WgXcQ", 0)
     card = MediaCard(
         source="youtube",
@@ -49,39 +46,21 @@ def test_inline_photo_has_article_fallback_and_url_only_buttons():
             Button("Download", callback_data="download:youtube:dQw4w9WgXcQ"),
         ],
     )
-    keyboard = _url_only_keyboard(card)
 
-    built = _build_result(link, "Video", "YouTube", "Card", card.thumbnail_url, keyboard, _settings())
+    async def fetch(link):
+        return card
 
-    assert isinstance(built.primary, InlineQueryResultPhoto)
-    assert isinstance(built.fallback, InlineQueryResultArticle)
-    assert keyboard is not None
-    assert keyboard.inline_keyboard[0][0].url == link.url
-    assert len(keyboard.inline_keyboard) == 1
-
-
-def test_long_inline_caption_uses_article():
-    link = LinkMatch("spotify", "https://open.spotify.com/track/abc", 0)
-    built = _build_result(
-        link,
-        "Track",
-        "Spotify",
-        "x" * 1025,
-        "https://example.com/cover.jpg",
-        None,
-        _settings(),
-    )
-
-    assert isinstance(built.primary, InlineQueryResultArticle)
-    assert built.primary is built.fallback
-
-
-def test_inline_sender_quote_uses_personal_mode_and_comment():
+    monkeypatch.setattr("src.handlers.inline.fetch_media_card", fetch)
     user = User(id=123, first_name="Alice", is_bot=False, username="alice")
-
-    text = _prepend_sender_quote("Card", user, "look", _settings())
-
-    assert text == "<blockquote>@alice: look</blockquote>\n\nCard"
+    built = asyncio.run(
+        _build_inline_result(SimpleNamespace(get_bot=lambda: None), None, link, _settings(), user, "look")
+    )
+    for result in (built.primary, built.fallback):
+        assert isinstance(result, InlineQueryResultArticle)
+        assert isinstance(result.input_message_content, InputRichMessageContent)
+        assert "<blockquote>@alice: look</blockquote>" in result.input_message_content.rich_message.html
+        assert result.reply_markup.inline_keyboard[0][0].url == link.url
+        assert len(result.reply_markup.inline_keyboard) == 1
 
 
 def test_rich_inline_collage_supports_quote_media_without_outer_media(tmp_path):
@@ -123,7 +102,6 @@ def test_rich_inline_collage_supports_quote_media_without_outer_media(tmp_path):
                 "Text above media",
                 urls[0],
                 None,
-                _settings(),
             )
 
             assert built is not None
@@ -175,7 +153,6 @@ def test_rich_inline_collage_combines_cached_video_and_photos(tmp_path):
                 "Video and two photos",
                 photo_urls[0],
                 None,
-                _settings(),
             )
 
             assert built is not None

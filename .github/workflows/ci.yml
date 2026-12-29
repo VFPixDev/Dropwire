@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 
@@ -11,7 +9,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   python:
@@ -42,7 +40,7 @@ jobs:
       - name: Scan source
         run: bandit -q -r src
       - name: Test
-        run: pytest -q
+        run: python -m pytest -q
       - name: Check installed dependencies
         run: python -m pip check
       - name: Audit production dependencies
@@ -74,8 +72,8 @@ jobs:
           docker run --rm dropwire:ci deno --version
           docker run --rm dropwire:ci ffmpeg -version
           docker run --rm dropwire:ci python -c 'import yt_dlp_ejs'
-          docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 \
-            -e BOT_TOKEN=123:test -v "$PWD/scripts:/app/scripts:ro" dropwire:ci python -m scripts.smoke_media
+          docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777 \
+            -e BOT_TOKEN=123:test dropwire:ci python - < scripts/smoke_media.py
       - name: Scan production image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

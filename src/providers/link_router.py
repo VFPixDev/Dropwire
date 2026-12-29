@@ -4,10 +4,11 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlparse
 
-from src.twitter.normalize import TWITTER_HOSTS, extract_tweet_id, find_tweet_urls
+from src.twitter.normalize import TWITTER_HOSTS, extract_tweet_id
+from src.providers.short_urls import parse_clip
 from src.providers.youtube_urls import extract_video_id
 
-SourceName = Literal["twitter", "youtube", "spotify", "soundcloud"]
+SourceName = Literal["twitter", "youtube", "spotify", "soundcloud", "instagram", "tiktok"]
 
 SPOTIFY_HOSTS = {"open.spotify.com", "spotify.link"}
 SOUNDCLOUD_HOSTS = {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com", "snd.sc"}
@@ -27,7 +28,7 @@ def detect_source(url: str) -> SourceName | None:
         return "youtube"
     try:
         parsed = urlparse(url)
-        if parsed.username or parsed.password or parsed.port not in {None, 80, 443}:
+        if parsed.username is not None or parsed.port not in {None, 80, 443}:
             return None
     except ValueError:
         return None
@@ -40,6 +41,8 @@ def detect_source(url: str) -> SourceName | None:
         return "spotify"
     if host in SOUNDCLOUD_HOSTS:
         return "soundcloud"
+    if clip := parse_clip(url):
+        return clip.source
     return None
 
 
@@ -54,12 +57,6 @@ def find_supported_links(text: str, *, text_links: Iterable[tuple[int, str]] = (
     for start, url in text_links:
         if source := detect_source(url):
             matches.append(LinkMatch(source=source, url=url, start=start))
-
-    # Keep compatibility with stricter Twitter extraction for unusual punctuation.
-    found_urls = {item.url for item in matches}
-    for tweet_url in find_tweet_urls(text or ""):
-        if tweet_url not in found_urls:
-            matches.append(LinkMatch(source="twitter", url=tweet_url, start=(text or "").find(tweet_url)))
 
     return _dedupe_links(sorted(matches, key=lambda item: item.start))
 
@@ -86,6 +83,9 @@ def _dedupe_key(match: LinkMatch) -> str:
         video_id = extract_video_id(match.url)
         if video_id:
             return f"youtube:{video_id}"
+
+    if clip := parse_clip(match.url):
+        return clip.url
 
     parsed = urlparse(match.url)
     return f"{match.source}:{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"

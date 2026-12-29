@@ -9,8 +9,7 @@ def extract_video_id(url: str) -> str | None:
         parsed = urlparse(url.strip())
         if (
             parsed.scheme not in {"http", "https"}
-            or parsed.username
-            or parsed.password
+            or parsed.username is not None
             or parsed.port not in {None, 80, 443}
         ):
             return None
@@ -19,7 +18,7 @@ def extract_video_id(url: str) -> str | None:
         return None
 
     if host == "youtu.be":
-        candidate = parsed.path.strip("/").split("/")[0]
+        candidate = parsed.path.removeprefix("/").removesuffix("/")
         return candidate if VIDEO_ID_RE.fullmatch(candidate) else None
 
     if host in {"youtube.com", "m.youtube.com"}:
@@ -28,7 +27,7 @@ def extract_video_id(url: str) -> str | None:
             return video_id if video_id and VIDEO_ID_RE.fullmatch(video_id) else None
 
         if parsed.path.startswith("/shorts/"):
-            candidate = parsed.path.split("/shorts/")[-1].split("/")[0]
+            candidate = parsed.path.removeprefix("/shorts/").removesuffix("/")
             return candidate if VIDEO_ID_RE.fullmatch(candidate) else None
 
     return None

@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
@@ -9,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: dropwire-releases
+  queue: max
 
 env:
   IMAGE_NAME: ghcr.io/vfpixdev/dropwire
@@ -19,9 +20,27 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  version:
+    name: Determine release version
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Check out history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select next version
+        id: plan
+        run: python3 scripts/release_version.py
+
   container:
     name: Publish multi-arch image
-    needs: checks
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -45,13 +64,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_NAME }}
+          flavor: latest=true
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,value=${{ needs.version.outputs.tag }},pattern={{version}}
+            type=semver,value=${{ needs.version.outputs.tag }},pattern={{major}}.{{minor}}
+            type=semver,value=${{ needs.version.outputs.tag }},pattern={{major}}
           labels: |
             org.opencontainers.image.title=Dropwire
-            org.opencontainers.image.description=Telegram media cards for Twitter, YouTube, Spotify and SoundCloud
+            org.opencontainers.image.description=Telegram articles for X, YouTube, TikTok, Instagram Reels, Spotify and SoundCloud
       - name: Build and publish image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -68,24 +88,30 @@ jobs:
 
   github-release:
     name: Publish GitHub Release
-    needs: container
+    needs: [version, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - name: Check out the release tag
+      - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Publish release notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             exit 0
           fi
-          gh release create "$RELEASE_TAG" --verify-tag --notes-from-tag --title "Dropwire $RELEASE_TAG"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$RELEASE_TAG" --verify-tag --notes-from-tag --title "Dropwire $RELEASE_TAG"
+          else
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --generate-notes --title "Dropwire $RELEASE_TAG"
+          fi

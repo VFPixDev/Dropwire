@@ -10,22 +10,32 @@ import shutil
 import subprocess  # nosec B404
 import time
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from src.config import config
-from src.providers.youtube_urls import VIDEO_ID_RE
+from src.providers.youtube_urls import VIDEO_ID_RE, extract_video_id
 
 logger = logging.getLogger(__name__)
 
 # Match only names created by download(), even if DOWNLOAD_DIR is shared.
 _JOB_DIR = re.compile(r"job_[A-Za-z0-9_-]{11}_[0-9a-f]{8}")
 _STORED_FILE = re.compile(r"[A-Za-z0-9_-]{11}_[0-9a-f]{10}\.(?:mp4|m4a)")
+_METADATA_TTL = 300
+_METADATA_LIMIT = 128
+
+
+@dataclass(frozen=True)
+class _VideoMetadata:
+    duration: int
+    resolutions: frozenset[int]
 
 
 @dataclass
@@ -47,36 +57,55 @@ class YtDlpDownloader:
         self.base_download_dir = Path(base_download_dir)
         self.base_download_dir.mkdir(parents=True, exist_ok=True)
         self._active_paths: set[Path] = set()
+        self._metadata: OrderedDict[str, tuple[float, _VideoMetadata]] = OrderedDict()
+        self._metadata_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    async def _get_metadata(self, video_id: str) -> _VideoMetadata:
+        if not VIDEO_ID_RE.fullmatch(video_id):
+            raise ValueError("Некорректный YouTube video id")
+        async with self._metadata_locks.setdefault(video_id, asyncio.Lock()):
+            cached = self._metadata.get(video_id)
+            if cached and cached[0] > time.monotonic():
+                self._metadata.move_to_end(video_id)
+                return cached[1]
+
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            info = await asyncio.to_thread(self._extract_info_sync, url)
+            if not info or info.get("duration") is None:
+                raise RuntimeError("Не удалось определить длительность видео")
+            resolutions = set()
+            for item in info.get("formats") or ():
+                if item.get("vcodec") == "none":
+                    continue
+                height, width = item.get("height"), item.get("width")
+                if isinstance(height, int) and height > 0:
+                    resolutions.add(min(height, width) if isinstance(width, int) and width > 0 else height)
+
+            # Do not keep signed stream URLs, cookies or extraction headers in memory.
+            metadata = _VideoMetadata(max(int(info["duration"]), 0), frozenset(resolutions))
+            self._metadata[video_id] = (time.monotonic() + _METADATA_TTL, metadata)
+            self._metadata.move_to_end(video_id)
+            while len(self._metadata) > _METADATA_LIMIT:
+                self._metadata.popitem(last=False)
+            return metadata
 
     async def get_available_format_options(self, video_url: str) -> list[FormatOption]:
-        info = await asyncio.to_thread(self._extract_info_sync, video_url)
-        formats = info.get("formats", [])
-
-        available_heights: set[int] = set()
-        for item in formats:
-            if item.get("vcodec") == "none":
-                continue
-            height = item.get("height")
-            if isinstance(height, int):
-                available_heights.add(height)
+        metadata = await self._get_metadata(extract_video_id(video_url) or "")
 
         targets = [360, 480, 720, 1080]
         options: list[FormatOption] = []
-        used_source_heights: set[int] = set()
+        used_resolutions: set[int] = set()
         for target in targets:
-            candidate = max((height for height in available_heights if height <= target), default=None)
-            if candidate is not None and candidate not in used_source_heights:
-                options.append(FormatOption(key=str(target), label=f"🎞 {target}p"))
-                used_source_heights.add(candidate)
+            candidate = max((size for size in metadata.resolutions if size <= target), default=None)
+            if candidate is not None and candidate not in used_resolutions:
+                options.append(FormatOption(key=str(target), label=f"🎞 {candidate}p"))
+                used_resolutions.add(candidate)
 
         options.append(FormatOption(key="audio", label="🎵 Только аудио"))
         return options
 
     async def get_duration_seconds(self, video_id: str) -> int:
-        video_url = f"https://www.youtube.com/watch?v={video_id}"
-        info = await asyncio.to_thread(self._extract_info_sync, video_url)
-        duration = info.get("duration") or 0
-        return max(int(duration), 0)
+        return (await self._get_metadata(video_id)).duration
 
     async def download(self, video_id: str, quality: str, progress_callback) -> DownloadedFile:
         if not VIDEO_ID_RE.fullmatch(video_id):
@@ -201,13 +230,24 @@ class YtDlpDownloader:
         if quality == "audio":
             return "bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best"
 
-        quality_int = int(quality)
-        return (
-            f"bestvideo[height<={quality_int}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/"
-            f"bestvideo[height<={quality_int}][ext=mp4]+bestaudio[ext=m4a]/"
-            f"best[height<={quality_int}][ext=mp4][vcodec^=avc1][acodec^=mp4a]/"
-            f"best[height<={quality_int}][ext=mp4]/best[height<={quality_int}]"
+        target = int(quality)
+        # Match the short edge. Prefer the requested resolution even if it
+        # needs transcoding, then try smaller portrait and landscape encodes.
+        limits = (
+            f"[width={target}][height>={target}]",
+            f"[height={target}][width>=?{target}]",
+            f"[width<{target}][height>{target}]",
+            f"[height<={target}]",
         )
+        formats = (
+            "bestvideo{}[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]",
+            "bestvideo{}[ext=mp4]+bestaudio[ext=m4a]",
+            "best{}[ext=mp4][vcodec^=avc1][acodec^=mp4a]",
+            "best{}[ext=mp4]",
+            "bestvideo{}+bestaudio",
+            "best{}",
+        )
+        return "/".join(spec.format(limit) for limit in limits for spec in formats)
 
     def _download_sync(self, video_url: str, quality: str, temp_dir: Path, sync_emit) -> Path:
         def hook(data: dict[str, Any]) -> None:

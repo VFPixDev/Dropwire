@@ -1,4 +1,5 @@
 import logging
+from urllib.parse import urlparse
 from datetime import datetime
 
 import httpx
@@ -9,14 +10,9 @@ from src.models.media_card import Button, CardStats, MediaCard
 from src.rendering.hashtags import build_hashtags
 from src.providers.youtube_urls import extract_video_id
 from src.providers.http import request_provider
+from src.providers.oembed import fetch_oembed
 
 logger = logging.getLogger(__name__)
-
-
-def format_count(count: int | None) -> str:
-    if count is None:
-        return "-"
-    return f"{count:,}".replace(",", " ")
 
 
 def format_seconds(total_seconds: int) -> str:
@@ -32,18 +28,6 @@ def parse_duration_to_seconds(iso_duration: str) -> int:
     return max(int(duration.total_seconds()), 0)
 
 
-def short_description(value: str, max_len: int = 300, max_lines: int = 4) -> str:
-    lines = [line.strip() for line in (value or "").replace("\r\n", "\n").split("\n") if line.strip()]
-    if not lines:
-        return "-"
-    text = "\n".join(lines[:max_lines])
-    if len(lines) > max_lines and not text.endswith("..."):
-        text = text.rstrip(".") + "..."
-    if len(text) > max_len:
-        text = text[: max_len - 3].rstrip() + "..."
-    return text
-
-
 async def fetch_youtube_channel_tag(channel_id: str, client: httpx.AsyncClient) -> str | None:
     if not channel_id:
         return None
@@ -55,7 +39,7 @@ async def fetch_youtube_channel_tag(channel_id: str, client: httpx.AsyncClient) 
     }
     response = await request_provider(client, "https://www.googleapis.com/youtube/v3/channels", params=params)
     if response.status_code != 200:
-        logger.warning("YouTube channel API error %s: %s", response.status_code, response.text[:300])
+        logger.warning("YouTube channel API error %s", response.status_code)
         return None
 
     data = response.json()
@@ -74,8 +58,31 @@ async def fetch_youtube_card(url: str) -> MediaCard:
     video_id = extract_video_id(url)
     if not video_id:
         raise ValueError("Не удалось распознать YouTube-ссылку")
+    short = urlparse(url).path.startswith("/shorts/")
+    media_type = "shorts" if short else "video"
+    original = f"https://www.youtube.com/shorts/{video_id}" if short else f"https://youtu.be/{video_id}"
+    buttons = [Button(text="▶ Открыть", url=original)]
+    if config.WEB_BASE_URL:
+        buttons.append(Button(text="📥 Скачать", callback_data=f"download:youtube:{video_id}"))
+
+    async def basic_card() -> MediaCard:
+        data = await fetch_oembed(
+            "https://www.youtube.com/oembed", f"https://www.youtube.com/watch?v={video_id}", "YouTube"
+        )
+        return MediaCard(
+            source="youtube",
+            media_type=media_type,
+            original_url=original,
+            title=data.title,
+            author_name=data.author_name,
+            author_url=data.author_url,
+            thumbnail_url=data.thumbnail_url,
+            buttons=buttons,
+            hashtags=build_hashtags("youtube", media_type, data.author_name),
+        )
+
     if not config.YOUTUBE_API_KEY:
-        raise RuntimeError("YOUTUBE_API_KEY не задан")
+        return await basic_card()
 
     params = {
         "part": "snippet,contentDetails,statistics",
@@ -85,10 +92,13 @@ async def fetch_youtube_card(url: str) -> MediaCard:
 
     timeout = httpx.Timeout(20.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await request_provider(client, "https://www.googleapis.com/youtube/v3/videos", params=params)
+        try:
+            response = await request_provider(client, "https://www.googleapis.com/youtube/v3/videos", params=params)
+        except httpx.HTTPError:
+            return await basic_card()
         if response.status_code != 200:
-            logger.error("YouTube API error %s: %s", response.status_code, response.text[:500])
-            raise RuntimeError("Ошибка YouTube API")
+            logger.warning("YouTube API HTTP %s, using oEmbed", response.status_code)
+            return await basic_card()
 
         data = response.json()
         items = data.get("items", [])
@@ -111,7 +121,7 @@ async def fetch_youtube_card(url: str) -> MediaCard:
             or thumbnails.get("medium", {}).get("url")
             or thumbnails.get("default", {}).get("url")
         )
-        published_at = datetime.fromisoformat(snippet.get("publishedAt", "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
+        published_at = datetime.fromisoformat(snippet["publishedAt"]) if snippet.get("publishedAt") else None
         author = snippet.get("channelTitle", "Unknown")
         channel_id = str(snippet.get("channelId", ""))
         try:
@@ -127,8 +137,8 @@ async def fetch_youtube_card(url: str) -> MediaCard:
 
     return MediaCard(
         source="youtube",
-        media_type="video",
-        original_url=f"https://youtu.be/{video_id}",
+        media_type=media_type,
+        original_url=original,
         title=snippet.get("title", "Без названия"),
         text=None,
         author_name=author,
@@ -138,12 +148,9 @@ async def fetch_youtube_card(url: str) -> MediaCard:
         thumbnail_url=thumbnail_url,
         duration_text=format_seconds(duration_seconds),
         stats=CardStats(
-            views=int(statistics.get("viewCount", 0)),
+            views=int(statistics["viewCount"]) if "viewCount" in statistics else None,
             likes=int(statistics["likeCount"]) if "likeCount" in statistics else None,
         ),
-        buttons=[
-            Button(text="▶ Открыть", url=f"https://youtu.be/{video_id}"),
-            Button(text="📥 Скачать", callback_data=f"download:youtube:{video_id}"),
-        ],
-        hashtags=build_hashtags("youtube", "video", author_tag),
+        buttons=buttons,
+        hashtags=build_hashtags("youtube", media_type, author_tag),
     )

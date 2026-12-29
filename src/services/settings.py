@@ -14,7 +14,6 @@ BOOLEAN_SETTINGS = {
     "reply_in_groups": ("Ответы в группах", "REPLY_IN_GROUPS"),
     "remove_message_in_groups": ("Удалять исходное", "REMOVE_MESSAGE_IN_GROUPS"),
     "reply_to_message": ("Отвечать реплаем", "REPLY_TO_MESSAGE"),
-    "caption_above_media": ("Подпись над медиа", "CAPTION_ABOVE_MEDIA"),
     "enable_hashtags": ("Хештеги", "ENABLE_HASHTAGS"),
     "include_sender_quote": ("Цитата отправителя", "INCLUDE_SENDER_QUOTE"),
 }
@@ -23,7 +22,6 @@ SETTING_SCOPES = {
     "reply_in_groups": {"global", "group"},
     "remove_message_in_groups": {"global", "group"},
     "reply_to_message": {"global", "group"},
-    "caption_above_media": {"global", "group"},
     "enable_hashtags": {"global", "group"},
     "include_sender_quote": {"global", "group"},
 }
@@ -40,7 +38,6 @@ class EffectiveSettings:
     reply_in_groups: bool
     remove_message_in_groups: bool
     reply_to_message: bool
-    caption_above_media: bool
     enable_hashtags: bool
     include_sender_quote: bool
     sender_quote_mode: str
@@ -50,7 +47,6 @@ PRIVATE_SETTINGS = EffectiveSettings(
     reply_in_groups=False,
     remove_message_in_groups=False,
     reply_to_message=False,
-    caption_above_media=True,
     enable_hashtags=False,
     include_sender_quote=False,
     sender_quote_mode="name",
@@ -88,7 +84,6 @@ async def get_effective_settings(database: Database | None, update: Update) -> E
         reply_in_groups=db_to_bool(values.get("reply_in_groups"), config.REPLY_IN_GROUPS),
         remove_message_in_groups=db_to_bool(values.get("remove_message_in_groups"), config.REMOVE_MESSAGE_IN_GROUPS),
         reply_to_message=db_to_bool(values.get("reply_to_message"), config.REPLY_TO_MESSAGE),
-        caption_above_media=db_to_bool(values.get("caption_above_media"), config.CAPTION_ABOVE_MEDIA),
         enable_hashtags=db_to_bool(values.get("enable_hashtags"), config.ENABLE_HASHTAGS),
         include_sender_quote=db_to_bool(values.get("include_sender_quote"), config.INCLUDE_SENDER_QUOTE),
         sender_quote_mode=values.get("sender_quote_mode", config.SENDER_QUOTE_MODE),

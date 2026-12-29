@@ -52,7 +52,7 @@ class ConcurrentUpdateLimitMiddleware(BaseMiddleware):
 async def cleanup_job(context: HandlerContext) -> None:
     """Periodically clean temporary files and stale in-memory state."""
     logger.info("Запуск периодической очистки...")
-    cleanup_temp_files(max_age_seconds=3600)
+    await asyncio.to_thread(cleanup_temp_files, max_age_seconds=3600)
     rate_limiter.cleanup_old_entries(max_age=3600)
     downloader = context.application.bot_data.get("youtube_downloader")
     if isinstance(downloader, YtDlpDownloader):
@@ -60,6 +60,7 @@ async def cleanup_job(context: HandlerContext) -> None:
     database = context.application.bot_data.get("database")
     if isinstance(database, Database):
         await database.prune_deliveries(max_age_hours=48)
+        await database.prune_media_cache()
         await database.expire_pending_download_requests()
     logger.info("Периодическая очистка завершена")
 
@@ -139,6 +140,8 @@ def build_dispatcher(bot: BotAdapter, application: ApplicationState) -> Dispatch
         return HandlerContext(bot=bot, application=application, args=args or [])
 
     async def on_start(message: Message) -> None:
+        if message.from_user and message.chat.type == "private":
+            application.bot_data.get("pending_cache_bindings", set()).discard(message.from_user.id)
         await start(message_update(message, bot), context(_command_args(message)))
 
     async def on_help(message: Message) -> None:
@@ -170,7 +173,13 @@ def build_dispatcher(bot: BotAdapter, application: ApplicationState) -> Dispatch
 
     async def is_pending_cache_binding(message: Message) -> bool:
         pending = application.bot_data.get("pending_cache_bindings")
-        return bool(message.from_user and isinstance(pending, set) and message.from_user.id in pending)
+        return bool(
+            message.forward_origin
+            and message.chat.type == "private"
+            and message.from_user
+            and isinstance(pending, set)
+            and message.from_user.id in pending
+        )
 
     async def on_cache_binding(message: Message) -> None:
         pending = application.bot_data.get("pending_cache_bindings")
@@ -183,8 +192,8 @@ def build_dispatcher(bot: BotAdapter, application: ApplicationState) -> Dispatch
 
         origin = message.forward_origin
         channel = getattr(origin, "chat", None)
-        if channel is None or channel.type != "channel":
-            await message.answer("Нужна пересылка именно из канала. Попробуйте ещё раз.")
+        if channel is None or channel.type != "channel" or channel.username:
+            await message.answer("Нужна пересылка из закрытого канала. Попробуйте ещё раз.")
             return
         try:
             member = await bot.get_chat_member(chat_id=channel.id, user_id=bot.id)
@@ -193,9 +202,9 @@ def build_dispatcher(bot: BotAdapter, application: ApplicationState) -> Dispatch
             return
 
         status = getattr(member.status, "value", member.status)
-        can_post = getattr(member, "can_post_messages", True)
-        can_delete = getattr(member, "can_delete_messages", True)
-        if str(status) not in {"administrator", "creator", "owner"} or can_post is False or can_delete is False:
+        can_post = getattr(member, "can_post_messages", False)
+        can_delete = getattr(member, "can_delete_messages", False)
+        if str(status) not in {"administrator", "creator", "owner"} or not can_post or not can_delete:
             await message.answer("Боту нужны права публикации и удаления сообщений в канале-кэше.")
             return
 

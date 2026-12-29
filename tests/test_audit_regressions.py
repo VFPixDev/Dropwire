@@ -249,7 +249,8 @@ def test_inline_without_cache_still_uses_rich_layout(monkeypatch, media_type):
     assert isinstance(built.primary.input_message_content, InputRichMessageContent)
     assert MEDIA_UNAVAILABLE in built.primary.input_message_content.rich_message.html
     assert built.primary.reply_markup.inline_keyboard[0][0].url == URL
-    assert "Original post" not in built.fallback.input_message_content.message_text
+    assert isinstance(built.fallback.input_message_content, InputRichMessageContent)
+    assert "Original post" in built.fallback.input_message_content.rich_message.html
 
 
 @pytest.mark.parametrize("scope,owner_id", [("group", -100), ("dm", 42)])
@@ -385,3 +386,66 @@ def test_caption_processing_never_deletes_user_attachment(monkeypatch, attachmen
     deleted_ids = [call.kwargs["message_id"] for call in bot.delete_message.call_args_list]
     assert 7 not in deleted_ids
     assert 99 in deleted_ids
+
+
+def test_restricted_membership_and_removal(tmp_path):
+    from src.handlers.chat_members import handle_my_chat_member
+
+    async def run():
+        db = Database(str(tmp_path / "groups.sqlite3"))
+        await db.connect()
+        try:
+            await db.init_schema()
+            await db.link_user_group(41, -100)
+            context = SimpleNamespace(application=SimpleNamespace(bot_data={"database": db}))
+            event = SimpleNamespace(
+                chat=SimpleNamespace(id=-100, title="Group", type="supergroup"),
+                from_user=SimpleNamespace(id=42),
+                old_chat_member=SimpleNamespace(status="restricted", is_member=True),
+                new_chat_member=SimpleNamespace(status="member"),
+            )
+            await handle_my_chat_member(SimpleNamespace(my_chat_member=event), context)
+            assert not await db.user_can_manage_group(42, -100)
+            assert await db.user_can_manage_group(41, -100)
+            event.new_chat_member.status = "left"
+            await handle_my_chat_member(SimpleNamespace(my_chat_member=event), context)
+            assert not await db.user_can_manage_group(41, -100)
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_back_from_cache_binding_restores_normal_messages(monkeypatch):
+    from src.handlers import callbacks
+    from src.telegram_runtime import CallbackQueryAdapter
+
+    monkeypatch.setattr(callbacks, "is_user_allowed", lambda _: True)
+    monkeypatch.setattr(callbacks, "is_admin", lambda _: True)
+    query = SimpleNamespace(
+        data=callbacks.CB_INLINE_CACHE_BIND,
+        message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    update, context = fixtures()
+    update.callback_query = query
+    asyncio.run(callbacks.handle_callback_query(update, context))
+    assert 42 in context.application.bot_data["pending_cache_bindings"]
+    query.data = callbacks.CALLBACK_SETTINGS
+    asyncio.run(callbacks.handle_callback_query(update, context))
+    assert not context.application.bot_data["pending_cache_bindings"]
+    query.from_user = update.effective_user
+    adapter = CallbackQueryAdapter(query)
+    asyncio.run(adapter.answer("OK"))
+    asyncio.run(adapter.answer())
+    query.answer.assert_awaited_once_with("OK")
+
+
+def test_tweet_conversion_failure_keeps_article(monkeypatch):
+    monkeypatch.setattr("src.rendering.twitter_rich.download_media", AsyncMock(return_value=b"data"))
+    monkeypatch.setattr("src.rendering.twitter_rich.prepare_upload", AsyncMock(side_effect=OSError("disk full")))
+    result = asyncio.run(
+        build_twitter_rich_message(None, None, tweet(media=[MediaItem("photo", PHOTO)]), media_mode="upload")
+    )
+    assert any(MEDIA_UNAVAILABLE in plain(block) for block in result.message.blocks)
