@@ -13,7 +13,7 @@ from src.telegram_ui import InlineKeyboardButton, InlineKeyboardMarkup
 from src.config import config
 from src.providers.link_router import LinkMatch, find_supported_links
 from src.providers.cards import fetch_media_card
-from src.providers.clips import tiktok_upload
+from src.providers.clips import clip_upload
 from src.models.media_card import MediaCard
 from src.rendering.hashtags import build_hashtags, render_hashtags
 from src.rendering.telegram_cards import build_card_keyboard
@@ -347,16 +347,19 @@ async def send_media_card(
     database = context.application.bot_data.get("database")
     quote = build_sender_quote_prefix(update, user_comment, settings)
     tags = render_hashtags(card.hashtags) if (settings.enable_hashtags if settings else config.ENABLE_HASHTAGS) else ""
-    for item in [*attachments(card), None]:
+    pending = [*attachments(card), None]
+    refresh = False
+    while pending:
+        item = pending.pop(0)
         video = None
-        if item and item.kind == "video" and card.source == "tiktok":
+        if item and item.kind == "video":
             cached = None
-            if isinstance(database, Database):
+            if not refresh and isinstance(database, Database):
                 try:
                     cached = await database.get_cached_media(item.key)
                 except Exception:
                     logger.warning("Cannot read video cache", exc_info=True)
-            video = cached["file_id"] if cached else await tiktok_upload(card.original_url)
+            video = cached["file_id"] if cached else await clip_upload(item.url)
             if video is None:
                 continue
         try:
@@ -372,6 +375,8 @@ async def send_media_card(
             if item is None:
                 raise
             if isinstance(video, str):
+                refresh = True
+                pending.insert(0, item)
                 try:
                     await database.delete_cached_media([item.key])
                 except Exception:
@@ -408,7 +413,11 @@ async def process_media_url(
         error = f"Telegram не смог отправить статью {name}."
     except (ValueError, RuntimeError) as exc:
         logger.info("Metadata unavailable for %s (%s)", name, type(exc).__name__)
-        error = f"Не удалось получить данные {name}. Проверьте доступность ссылки."
+        error = (
+            "Instagram не отдал ролик. Проверьте, открывается ли он без входа в аккаунт."
+            if link.source == "instagram"
+            else f"Не удалось получить данные {name}. Проверьте доступность ссылки."
+        )
     except Exception:
         logger.exception("Could not prepare %s article", name)
         error = f"Не удалось получить данные {name}."

@@ -22,6 +22,7 @@ from aiogram.types import (
 )
 
 from src.models.media_card import MediaCard
+from src.providers.clips import clip_source
 from src.providers.media_urls import trusted_media_url
 from src.rendering.twitter_rich import _rich_text_from_html
 from src.services.media_cache import cache_card_media
@@ -57,11 +58,15 @@ class Attachment:
 
 def attachments(card: MediaCard) -> list[Attachment]:
     result = []
-    for kind, url in (("video", card.video_url), ("photo", card.thumbnail_url)):
-        if trusted_media_url(card.source, url):
-            # Signed clip CDN links change frequently. Keep only the public permalink in SQLite.
-            key = f"{kind}:{card.original_url}" if card.source in {"instagram", "tiktok"} else url
-            result.append(Attachment(kind, url, key))
+    if (
+        card.media_type in {"shorts", "reels", "tiktok"}
+        and not card.video_notice
+        and clip_source(card.original_url) == card.source
+    ):
+        result.append(Attachment("video", card.original_url, f"video:v2:{card.original_url}"))
+    if cover := trusted_media_url(card.source, card.thumbnail_url):
+        key = f"photo:{card.original_url}" if card.source in {"instagram", "tiktok"} else cover
+        result.append(Attachment("photo", cover, key))
     return result
 
 
@@ -111,9 +116,9 @@ def build_article(
         )
     if attachment:
         if attachment.kind == "video":
-            blocks.append(
-                InputRichBlockVideo(video=InputMediaVideo(media=video or attachment.url, supports_streaming=True))
-            )
+            if video is None:
+                raise ValueError("Video requires an upload or Telegram file ID")
+            blocks.append(InputRichBlockVideo(video=InputMediaVideo(media=video, supports_streaming=True)))
         else:
             blocks.append(InputRichBlockPhoto(photo=InputMediaPhoto(media=attachment.url)))
     blocks.append(InputRichBlockParagraph(text=RichTextBold(text=card.title or "Без названия")))
@@ -122,6 +127,10 @@ def build_article(
         blocks.append(InputRichBlockParagraph(text=RichTextUrl(text=name, url=url) if url else name))
     if card.text:
         blocks.append(InputRichBlockParagraph(text=card.text))
+    if card.video_notice:
+        blocks.append(InputRichBlockFooter(text=card.video_notice))
+    elif card.media_type in {"shorts", "reels", "tiktok"} and (not attachment or attachment.kind != "video"):
+        blocks.append(InputRichBlockFooter(text="Не удалось прикрепить видео. Откройте оригинал по кнопке ниже."))
     if meta := format_metadata(card):
         blocks.append(InputRichBlockFooter(text=meta))
     if hashtags:
@@ -162,6 +171,8 @@ def build_inline_article(
         parts.append(f"<p>{author}</p>")
     if card.text:
         parts.append(f"<p>{escape(card.text)}</p>")
+    if card.video_notice:
+        parts.append(f"<footer>{escape(card.video_notice)}</footer>")
     if meta := format_metadata(card):
         parts.append(f"<footer>{escape(meta)}</footer>")
     if hashtags:

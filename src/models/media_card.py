@@ -30,7 +30,7 @@ class MediaCard:
     author_url: Optional[str] = None
     published_at: Optional[datetime] = None
     thumbnail_url: Optional[str] = None
-    video_url: Optional[str] = None
+    video_notice: Optional[str] = None
     duration_text: Optional[str] = None
     stats: CardStats = field(default_factory=CardStats)
     buttons: list[Button] = field(default_factory=list)
